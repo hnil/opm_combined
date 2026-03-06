@@ -44,7 +44,8 @@ public:
     using SlaveGroupInjectionData = ReservoirCoupling::SlaveGroupInjectionData<Scalar>;
     using SlaveGroupProductionData = ReservoirCoupling::SlaveGroupProductionData<Scalar>;
     using InjectionGroupTarget = ReservoirCoupling::InjectionGroupTarget<Scalar>;
-    using ProductionGroupTarget = ReservoirCoupling::ProductionGroupTarget<Scalar>;
+    using MasterProductionLimits = typename ReservoirCoupling::MasterProductionLimits<Scalar>;
+    using ProductionGroupConstraints = ReservoirCoupling::ProductionGroupConstraints<Scalar>;
 
     ReservoirCouplingSlave(
         const Parallel::Communication &comm, const Schedule &schedule, const SimulatorTimer &timer
@@ -56,16 +57,46 @@ public:
     const std::string& getSlaveName() const { return slave_name_; }
     const std::map<std::string, std::string>& getSlaveToMasterGroupNameMap() const {
         return slave_to_master_group_map_; }
+    /// @brief Check if a master-imposed injection target exists for a group and phase
+    /// @details Delegates to ReservoirCouplingSlaveReportStep
+    bool hasMasterInjectionTarget(const std::string& gname, const Phase phase) const;
+
+    /// @brief Check if master-imposed per-rate-type production limits exist for a group
+    /// @details Delegates to ReservoirCouplingSlaveReportStep
+    bool hasMasterProductionLimits(const std::string& gname) const;
+
+    /// @brief Check if a master-imposed production target exists for a group
+    /// @details Delegates to ReservoirCouplingSlaveReportStep
+    bool hasMasterProductionTarget(const std::string& gname) const;
     void initTimeStepping();
     bool isFirstSubstepOfSyncTimestep() const;
+    bool isSlaveGroup(const std::string& group_name) const;
     ReservoirCoupling::Logger& logger() { return this->logger_; }
     ReservoirCoupling::Logger& logger() const { return this->logger_; }
+    /// @brief Get the master-imposed injection target and control mode for a group and phase
+    /// @details Delegates to ReservoirCouplingSlaveReportStep
+    std::pair<Scalar, Group::InjectionCMode> masterInjectionTarget(
+        const std::string& gname, const Phase phase) const;
+
+    /// @brief Get the master-imposed per-rate-type production limits for a group
+    /// @details Delegates to ReservoirCouplingSlaveReportStep
+    const MasterProductionLimits& masterProductionLimits(const std::string& gname) const;
+
+    /// @brief Get the master-imposed production target and control mode for a group
+    /// @details Delegates to ReservoirCouplingSlaveReportStep
+    std::pair<Scalar, Group::ProductionCMode> masterProductionTarget(const std::string& gname) const;
     void maybeActivate(int report_step);
     std::size_t numSlaveGroups() const { return this->slave_group_order_.size(); }
     double receiveNextTimeStepFromMaster();
-    std::pair<std::size_t, std::size_t> receiveNumGroupTargetsFromMaster() const;
-    void receiveInjectionGroupTargetsFromMaster(std::size_t num_targets) const;
-    void receiveProductionGroupTargetsFromMaster(std::size_t num_targets) const;
+    std::pair<std::size_t, std::size_t> receiveNumGroupConstraintsFromMaster() const;
+    /// @brief Receive injection group targets from master and store them locally
+    /// @details Delegates to ReservoirCouplingSlaveReportStep
+    void receiveInjectionGroupTargetsFromMaster(std::size_t num_targets);
+
+    /// @brief Receive production group constraints from master and store them locally
+    /// @details Delegates to ReservoirCouplingSlaveReportStep
+    void receiveProductionGroupConstraintsFromMaster(std::size_t num_targets);
+
     void sendAndReceiveInitialData();
     void sendInjectionDataToMaster(const std::vector<SlaveGroupInjectionData> &injection_data) const;
     void sendNextReportDateToMasterProcess() const;
@@ -77,14 +108,38 @@ public:
     const std::string& slaveGroupIdxToGroupName(std::size_t group_idx) const {
         return this->slave_group_order_.at(group_idx);
     }
+    bool terminated() const { return this->terminated_; }
+
+    /// @brief Blocking receive for terminate/continue signal from master.
+    ///
+    /// This method is called at the start of each timestep iteration in the slave's
+    /// substep loop. Master sends 0 (continue) or 1 (terminate) at each iteration.
+    /// If terminate signal (value != 0) is received, disconnects the intercommunicator,
+    /// sets the terminated flag, and returns true.
+    ///
+    /// @return true if terminate signal received and disconnect completed, false to continue.
+    bool maybeReceiveTerminateSignalFromMaster();
+
+    /// @brief Receive terminate signal from master and disconnect the intercommunicator.
+    ///
+    /// This method must be called at the end of the simulation to cleanly shut down
+    /// the MPI intercommunicator created when the slave was spawned. It performs two steps:
+    /// 1. Receives a terminate signal from master (only on rank 0, then broadcast)
+    /// 2. Disconnects the intercommunicator (collective operation)
+    ///
+    /// Both master and slaves must call their respective disconnect methods for
+    /// MPI_Comm_disconnect() to complete - it is a collective operation.
+    void receiveTerminateAndDisconnect();
 
 private:
     void checkGrupSlavGroupNames_();
-    double getGrupSlavActivationDate_() const;
+    std::pair<double, bool> getGrupSlavActivationDateAndCheckHistoryMatchingMode_() const;
+    bool historyMatchingMode_() const { return this->history_matching_mode_; }
+    std::size_t numMasterGroups_() const { return this->slave_to_master_group_map_.size(); }
     void receiveMasterGroupNamesFromMasterProcess_();
     void receiveSlaveNameFromMasterProcess_();
     void saveMasterGroupNamesAsMapAndEstablishOrder_(const std::vector<char>& group_names);
-    void sendActivationDateToMasterProcess_() const;
+    void sendActivationDateToMasterProcess_();
     void sendActivationHandshakeToMasterProcess_() const;
     void sendSimulationStartDateToMasterProcess_() const;
 
@@ -95,6 +150,10 @@ private:
     MPI_Comm slave_master_comm_{MPI_COMM_NULL};
     std::map<std::string, std::string> slave_to_master_group_map_;
     bool activated_{false};
+    // True if the slave was terminated by the master process
+    bool terminated_{false};
+    // True if no GRUPMAST keyword in the master schedule and no GRUPSLAV keyword in the slave schedule
+    bool history_matching_mode_{false};
     std::string slave_name_;  // This is the slave name as defined in the master process
     mutable ReservoirCoupling::Logger logger_;
     // Order of the slave groups. A mapping from slave group index to slave group name.

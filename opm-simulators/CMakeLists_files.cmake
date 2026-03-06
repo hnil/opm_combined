@@ -30,9 +30,9 @@
 macro (ADD_CUDA_OR_HIP_FILE LIST DIR FILE)
   set (cuda_file_path "${PROJECT_SOURCE_DIR}/${DIR}/gpuistl/${FILE}")
 
-  if(CUDA_FOUND AND NOT CONVERT_CUDA_TO_HIP)
+  if(CUDA_FOUND)
     list (APPEND ${LIST} "${DIR}/gpuistl/${FILE}")
-  else()
+  elseif(CONVERT_CUDA_TO_HIP)
     # we must hipify the code
     # and include the correct path which is in the build/binary dir
     string(REPLACE ".cu" ".hip" HIP_SOURCE_FILE ${FILE})
@@ -308,7 +308,7 @@ if (Damaris_FOUND AND MPI_FOUND AND USE_DAMARIS_LIB)
 endif()
 
 # add these files if we should compile the hip code
-if (HAVE_CUDA)
+if(CUDA_FOUND OR hip_FOUND)
   list(APPEND MAIN_SOURCE_FILES opm/simulators/linalg/gpuistl/device_management.hpp) # should not be hipified to make main independant of library
   ADD_CUDA_OR_HIP_FILE(MAIN_SOURCE_FILES opm/simulators/linalg device_management.cpp)
   ADD_CUDA_OR_HIP_FILE(MAIN_SOURCE_FILES opm/simulators/linalg detail/CuBlasHandle.cpp)
@@ -485,6 +485,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_equil.cpp
   tests/test_extractMatrix.cpp
   tests/test_flexiblesolver.cpp
+  tests/test_gconsump.cpp
   tests/test_glift1.cpp
   tests/test_graphcoloring.cpp
   tests/test_GroupState.cpp
@@ -543,7 +544,7 @@ if(CUDA_FOUND)
   endif()
 endif()
 
-if (HAVE_CUDA)
+if(CUDA_FOUND OR hip_FOUND)
   ADD_CUDA_OR_HIP_FILE(TEST_SOURCE_FILES tests test_converttofloatadapter.cpp)
   ADD_CUDA_OR_HIP_FILE(TEST_SOURCE_FILES tests test_cublas_handle.cpp)
   ADD_CUDA_OR_HIP_FILE(TEST_SOURCE_FILES tests test_cublas_safe_call.cpp)
@@ -673,9 +674,13 @@ list (APPEND TEST_DATA_FILES
   tests/rhs3.txt
   tests/matr33rep.txt
   tests/rhs3rep.txt
-  tests/options_flexiblesolver.json
+  tests/options_flexiblesolver_1x1.json
+  tests/options_flexiblesolver_3x3.json
   tests/options_flexiblesolver_simple.json
+  tests/GCONSUMP.DATA
+  tests/GCONSUMP_COMPLEX.DATA
   tests/GROUP_HIGHER_CONSTRAINTS.DATA
+  tests/GROUP_HIGHER_CONSTRAINTS_NETWORK.DATA
   tests/GLIFT1.DATA
   tests/RC-01_MAST_PRED.DATA
   tests/include/flowl_b_vfp.ecl
@@ -744,6 +749,7 @@ list (APPEND PUBLIC_HEADER_FILES
   opm/models/blackoil/blackoillocalresidualtpfa.hh
   opm/models/blackoil/blackoilmeanings.hh
   opm/models/blackoil/blackoilmodel.hh
+  opm/models/blackoil/blackoilmoduleparams.hh
   opm/models/blackoil/blackoilnewtonmethod.hpp
   opm/models/blackoil/blackoilnewtonmethodparams.hpp
   opm/models/blackoil/blackoilonephaseindices.hh
@@ -1382,11 +1388,11 @@ if(MPI_FOUND)
     opm/simulators/flow/rescoup/ReservoirCouplingSlaveReportStep.cpp
     opm/simulators/flow/rescoup/ReservoirCouplingSpawnSlaves.cpp
     opm/simulators/flow/rescoup/ReservoirCouplingTimeStepper.cpp
-    opm/simulators/wells/GroupTargetCalculator.cpp
-    opm/simulators/wells/rescoup/RescoupReceiveGroupTargets.cpp
+    opm/simulators/wells/GroupConstraintCalculator.cpp
+    opm/simulators/wells/rescoup/RescoupReceiveGroupConstraints.cpp
     opm/simulators/wells/rescoup/RescoupReceiveSlaveGroupData.cpp
     opm/simulators/wells/rescoup/RescoupSendSlaveGroupData.cpp
-    opm/simulators/wells/rescoup/RescoupTargetCalculator.cpp
+    opm/simulators/wells/rescoup/RescoupConstraintsCalculator.cpp
   )
   list (APPEND PUBLIC_HEADER_FILES
     opm/simulators/flow/rescoup/ReservoirCoupling.hpp
@@ -1399,12 +1405,12 @@ if(MPI_FOUND)
     opm/simulators/flow/rescoup/ReservoirCouplingSlaveReportStep.hpp
     opm/simulators/flow/rescoup/ReservoirCouplingSpawnSlaves.hpp
     opm/simulators/flow/rescoup/ReservoirCouplingTimeStepper.hpp
-    opm/simulators/wells/GroupTargetCalculator.hpp
+    opm/simulators/wells/GroupConstraintCalculator.hpp
     opm/simulators/wells/rescoup/RescoupProxy.hpp
     opm/simulators/wells/rescoup/RescoupReceiveSlaveGroupData.hpp
-    opm/simulators/wells/rescoup/RescoupReceiveGroupTargets.hpp
+    opm/simulators/wells/rescoup/RescoupReceiveGroupConstraints.hpp
     opm/simulators/wells/rescoup/RescoupSendSlaveGroupData.hpp
-    opm/simulators/wells/rescoup/RescoupTargetCalculator.hpp
+    opm/simulators/wells/rescoup/RescoupConstraintsCalculator.hpp
     )
   list (APPEND TEST_SOURCE_FILES
     tests/rescoup/test_chopstep.cpp

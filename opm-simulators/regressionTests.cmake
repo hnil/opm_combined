@@ -409,6 +409,13 @@ add_test_compareECLFiles(CASENAME 3dwecon9
                          REL_TOL ${rel_tol}
                          DIR wecon_wtest)
 
+add_test_compareECLFiles(CASENAME gconinje_resv_gas_01
+                         FILENAME GCONINJE_RESV_GAS-01
+                         SIMULATOR flow
+                         ABS_TOL ${abs_tol}
+                         REL_TOL ${rel_tol}
+                         DIR resv_ctrl)
+
 set(_gconprod_cases
   T1L
   T1W
@@ -624,7 +631,8 @@ add_test_compareECLFiles(CASENAME ppcwmax
                          REL_TOL ${rel_tol}
                          DIR ppcwmax)
 
-if (opm-common_EMBEDDED_PYTHON)
+get_property(opm-common_EMBEDDED_PYTHON TARGET opmcommon PROPERTY EMBEDDED_PYTHON)
+if(opm-common_EMBEDDED_PYTHON)
   add_test_compareECLFiles(CASENAME udq_pyaction
                            FILENAME PYACTION_WCONPROD
                            SIMULATOR flow
@@ -839,7 +847,8 @@ add_test_compareECLFiles(CASENAME micp
                          SIMULATOR flow
                          ABS_TOL ${abs_tol}
                          REL_TOL ${rel_tol}
-                         DIR micp)
+                         DIR micp
+                         TEST_ARGS --enable-opm-rst-file=true)
 
 add_test_compareECLFiles(CASENAME 0_base_model6
                          FILENAME 0_BASE_MODEL6

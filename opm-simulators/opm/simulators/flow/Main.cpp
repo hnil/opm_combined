@@ -44,6 +44,10 @@
 #include <amgx_c.h>
 #endif
 
+#if HAVE_OPENMP
+#include <omp.h>
+#endif
+
 #include <iostream>
 // NOTE: There is no C++ header replacement for these C posix headers (as of C++17)
 #include <fcntl.h>  // for open()
@@ -255,11 +259,9 @@ void Main::initMPI()
 void Main::handleVersionCmdLine_(int argc, char** argv,
                                  std::string_view moduleVersionName)
 {
-    auto pos = std::find_if(argv, argv + argc,
-        [](const char* arg)
-    {
-        return std::strcmp(arg, "--version") == 0;
-    });
+    const auto pos = std::find_if(argv, argv + argc,
+                                  [](const char* arg)
+                                  { return std::strcmp(arg, "--version") == 0; });
 
     if (pos != argv + argc) {
         std::cout << "flow " << moduleVersionName << std::endl;
@@ -380,5 +382,14 @@ void Main::setupDamaris(const std::string& outputDir )
     }
 }
 #endif
+
+int Main::getNumThreads()
+{
+#ifdef _OPENMP
+    return omp_get_max_threads();
+#else
+    return 1;
+#endif
+}
 
 } // namespace Opm

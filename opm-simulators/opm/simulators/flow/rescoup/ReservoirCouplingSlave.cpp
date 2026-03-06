@@ -48,7 +48,8 @@ ReservoirCouplingSlave(
 ) :
     comm_{comm},
     schedule_{schedule},
-    timer_{timer}
+    timer_{timer},
+    logger_{comm}
 {
     this->slave_master_comm_ = MPI_COMM_NULL;
     MPI_Comm_get_parent(&this->slave_master_comm_);
@@ -59,6 +60,33 @@ ReservoirCouplingSlave(
     //   eventually will call MPI_Abort(), there is no need to check the return value of any
     //   MPI_Recv() or MPI_Send() calls as errors will be caught by the error handler.
     ReservoirCoupling::setErrhandler(this->slave_master_comm_, /*is_master=*/false);
+}
+
+template <class Scalar>
+bool
+ReservoirCouplingSlave<Scalar>::
+hasMasterInjectionTarget(const std::string& gname, const Phase phase) const
+{
+    assert(this->report_step_data_);
+    return this->report_step_data_->hasMasterInjectionTarget(gname, phase);
+}
+
+template <class Scalar>
+bool
+ReservoirCouplingSlave<Scalar>::
+hasMasterProductionLimits(const std::string& gname) const
+{
+    assert(this->report_step_data_);
+    return this->report_step_data_->hasMasterProductionLimits(gname);
+}
+
+template <class Scalar>
+bool
+ReservoirCouplingSlave<Scalar>::
+hasMasterProductionTarget(const std::string& gname) const
+{
+    assert(this->report_step_data_);
+    return this->report_step_data_->hasMasterProductionTarget(gname);
 }
 
 template <class Scalar>
@@ -79,6 +107,40 @@ isFirstSubstepOfSyncTimestep() const
     return this->report_step_data_->isFirstSubstepOfSyncTimestep();
 }
 
+template <class Scalar>
+bool
+ReservoirCouplingSlave<Scalar>::
+isSlaveGroup(const std::string& group_name) const {
+    return this->slave_to_master_group_map_.find(group_name) != this->slave_to_master_group_map_.end();
+}
+
+template <class Scalar>
+std::pair<Scalar, Group::InjectionCMode>
+ReservoirCouplingSlave<Scalar>::
+masterInjectionTarget(const std::string& gname, const Phase phase) const
+{
+    assert(this->report_step_data_);
+    return this->report_step_data_->masterInjectionTarget(gname, phase);
+}
+
+template <class Scalar>
+const typename ReservoirCouplingSlave<Scalar>::MasterProductionLimits&
+ReservoirCouplingSlave<Scalar>::
+masterProductionLimits(const std::string& gname) const
+{
+    assert(this->report_step_data_);
+    return this->report_step_data_->masterProductionLimits(gname);
+}
+
+template <class Scalar>
+std::pair<Scalar, Group::ProductionCMode>
+ReservoirCouplingSlave<Scalar>::
+masterProductionTarget(const std::string& gname) const
+{
+    assert(this->report_step_data_);
+    return this->report_step_data_->masterProductionTarget(gname);
+}
+
 // NOTE: It is not legal for a slave to activate before the master has activated. This problem
 //       will be caught by the master when it receives the slave activation date. See:
 //       ReservoirCouplingSpawnSlaves::receiveActivationDateFromSlaves_()
@@ -87,13 +149,64 @@ void
 ReservoirCouplingSlave<Scalar>::
 maybeActivate(int report_step) {
     if (!this->activated()) {
-        const auto& rescoup = this->schedule_[report_step].rescoup();
-        if (rescoup.grupSlavCount() > 0) {
+        bool do_activate = false;
+        if (this->historyMatchingMode_()) {
+            do_activate = true;
+        }
+        else {
+            const auto& rescoup = this->schedule_[report_step].rescoup();
+            if (rescoup.grupSlavCount() > 0) {
+                do_activate = true;
+            }
+        }
+        if (do_activate) {
             this->activated_ = true;
-            // Send a handshake to the master process to indicate that the slave has activated
             this->sendActivationHandshakeToMasterProcess_();
         }
     }
+}
+
+template <class Scalar>
+bool
+ReservoirCouplingSlave<Scalar>::
+maybeReceiveTerminateSignalFromMaster()
+{
+    // Blocking receive for terminate signal from master.
+    // This is called at the start of each timestep iteration in the slave's substep loop.
+    // Master sends 0 (continue) or 1 (terminate) at each iteration.
+
+    int terminate_signal = 0;
+    if (this->comm_.rank() == 0) {
+        MPI_Recv(
+            &terminate_signal,
+            /*count=*/1,
+            /*datatype=*/MPI_INT,
+            /*source_rank=*/0,
+            /*tag=*/static_cast<int>(MessageTag::SlaveProcessTermination),
+            this->slave_master_comm_,
+            MPI_STATUS_IGNORE
+        );
+    }
+    this->comm_.broadcast(&terminate_signal, /*count=*/1, /*emitter_rank=*/0);
+
+    if (terminate_signal != 0) {
+        // Terminate signal received - disconnect and return true
+        this->logger_.info("Received terminate signal from master process");
+        MPI_Comm_disconnect(&this->slave_master_comm_);
+        this->terminated_ = true;
+        this->logger_.info("Disconnected intercommunicator with master process");
+        return true;
+    }
+    return false;
+}
+
+template <class Scalar>
+void
+ReservoirCouplingSlave<Scalar>::
+receiveInjectionGroupTargetsFromMaster(std::size_t num_targets)
+{
+    assert(this->report_step_data_);
+    this->report_step_data_->receiveInjectionGroupTargetsFromMaster(num_targets);
 }
 
 template <class Scalar>
@@ -112,49 +225,72 @@ receiveNextTimeStepFromMaster() {
             this->slave_master_comm_,
             MPI_STATUS_IGNORE
         );
-        this->logger_.info(
-            fmt::format("Slave rank 0 received next timestep {} from master.", timestep)
-        );
+        this->logger_.debug(fmt::format(
+            "Received next timestep {} from master",
+            ReservoirCoupling::formatDays(timestep)
+        ));
     }
     this->comm_.broadcast(&timestep, /*count=*/1, /*emitter_rank=*/0);
-    this->logger_.info("Broadcasted slave next time step to all ranks");
+    this->logger_.debug("Broadcasted slave next time step to all ranks");
     return timestep;
 }
 
 template <class Scalar>
 std::pair<std::size_t, std::size_t>
 ReservoirCouplingSlave<Scalar>::
-receiveNumGroupTargetsFromMaster() const {
+receiveNumGroupConstraintsFromMaster() const {
     assert(this->report_step_data_);
-    return this->report_step_data_->receiveNumGroupTargetsFromMaster();
+    return this->report_step_data_->receiveNumGroupConstraintsFromMaster();
 }
 
 template <class Scalar>
 void
 ReservoirCouplingSlave<Scalar>::
-receiveInjectionGroupTargetsFromMaster(std::size_t num_targets) const
+receiveProductionGroupConstraintsFromMaster(std::size_t num_targets)
 {
     assert(this->report_step_data_);
-    this->report_step_data_->receiveInjectionGroupTargetsFromMaster(num_targets);
+    this->report_step_data_->receiveProductionGroupConstraintsFromMaster(num_targets);
 }
 
 template <class Scalar>
 void
 ReservoirCouplingSlave<Scalar>::
-receiveProductionGroupTargetsFromMaster(std::size_t num_targets) const
+receiveTerminateAndDisconnect()
 {
-    assert(this->report_step_data_);
-    this->report_step_data_->receiveProductionGroupTargetsFromMaster(num_targets);
+    // Receive terminate signal from master (only on rank 0, then broadcast)
+    int terminate_signal = 0;
+    if (this->comm_.rank() == 0) {
+        // NOTE: See comment about error handling at the top of this file.
+        MPI_Recv(
+            &terminate_signal,
+            /*count=*/1,
+            /*datatype=*/MPI_INT,
+            /*source_rank=*/0,
+            /*tag=*/static_cast<int>(MessageTag::SlaveProcessTermination),
+            this->slave_master_comm_,
+            MPI_STATUS_IGNORE
+        );
+        this->logger_.info("Received terminate signal from master process");
+    }
+    this->comm_.broadcast(&terminate_signal, /*count=*/1, /*emitter_rank=*/0);
+
+    // Disconnect the intercommunicator (collective operation - all ranks must participate)
+    MPI_Comm_disconnect(&this->slave_master_comm_);
+    this->terminated_ = true;
+    this->logger_.info("Disconnected intercommunicator with master process");
 }
 
 template <class Scalar>
 void
 ReservoirCouplingSlave<Scalar>::
 sendAndReceiveInitialData() {
-    this->sendActivationDateToMasterProcess_();
+    // Communication order must match master's spawn() method.
+    // We receive master group names before sending activation date so that
+    // we can detect history matching mode (no master groups) and use start_date as activation.
     this->sendSimulationStartDateToMasterProcess_();
     this->receiveSlaveNameFromMasterProcess_();
     this->receiveMasterGroupNamesFromMasterProcess_();
+    this->sendActivationDateToMasterProcess_();
 }
 
 template <class Scalar>
@@ -188,7 +324,10 @@ sendNextReportDateToMasterProcess() const
             /*tag=*/static_cast<int>(MessageTag::SlaveNextReportDate),
             this->slave_master_comm_
         );
-        this->logger_.info("Sent next report date to master process from rank 0");
+        this->logger_.debug(fmt::format(
+            "Sent next report date {} to master (offset from slave start)",
+            ReservoirCoupling::formatDays(next_report_time_offset)
+        ));
    }
 }
 
@@ -253,19 +392,26 @@ checkGrupSlavGroupNames_()
 }
 
 template <class Scalar>
-double
+std::pair<double, bool>
 ReservoirCouplingSlave<Scalar>::
-getGrupSlavActivationDate_() const
+getGrupSlavActivationDateAndCheckHistoryMatchingMode_() const
 {
     double start_date = this->schedule_.getStartTime();
     for (std::size_t report_step = 0; report_step < this->schedule_.size(); ++report_step) {
         auto rescoup = this->schedule_[report_step].rescoup();
         if (rescoup.grupSlavCount() > 0) {
-            return start_date + this->schedule_.seconds(report_step);
+            return {start_date + this->schedule_.seconds(report_step), false};
         }
+    }
+    if (this->numMasterGroups_() == 0) {
+        // History matching mode: No GRUPSLAV found, activate at simulation start
+        this->logger_.warning("Reservoir coupling: No GRUPSLAV keyword found in schedule. "
+        "Assuming slave activation at simulation start (history matching mode).");
+        return {start_date, true};
     }
     RCOUP_LOG_THROW(std::runtime_error, "Reservoir coupling: Failed to find slave activation time: "
               "No GRUPSLAV keyword found in schedule");
+    return {0.0, false};  // Should never happen
 }
 
 template <class Scalar>
@@ -286,26 +432,33 @@ receiveMasterGroupNamesFromMasterProcess_() {
             this->slave_master_comm_,
             MPI_STATUS_IGNORE
         );
-        this->logger_.info("Received master group names size from master process rank 0");
-        group_names.resize(size);
-        MPI_Recv(
-            group_names.data(),
-            /*count=*/size,
-            /*datatype=*/MPI_CHAR,
-            /*source_rank=*/0,
-            /*tag=*/static_cast<int>(MessageTag::MasterGroupNames),
-            this->slave_master_comm_,
-            MPI_STATUS_IGNORE
-        );
-        this->logger_.info("Received master group names from master process rank 0");
+        this->logger_.debug(fmt::format(
+            "Received master group names size from master: {}", size));
+        // size can be 0 for history matching mode (no GRUPMAST on master)
+        if (size > 0) {
+            group_names.resize(size);
+            MPI_Recv(
+                group_names.data(),
+                /*count=*/size,
+                /*datatype=*/MPI_CHAR,
+                /*source_rank=*/0,
+                /*tag=*/static_cast<int>(MessageTag::MasterGroupNames),
+                this->slave_master_comm_,
+                MPI_STATUS_IGNORE
+            );
+            this->logger_.debug("Received master group names from master");
+        }
     }
     this->comm_.broadcast(&size, /*count=*/1, /*emitter_rank=*/0);
-    if (this->comm_.rank() != 0) {
-        group_names.resize(size);
+    if (size > 0) {
+        if (this->comm_.rank() != 0) {
+            group_names.resize(size);
+        }
+        this->comm_.broadcast(group_names.data(), /*count=*/size, /*emitter_rank=*/0);
+        this->saveMasterGroupNamesAsMapAndEstablishOrder_(group_names);
+        this->checkGrupSlavGroupNames_();
     }
-    this->comm_.broadcast(group_names.data(), /*count=*/size, /*emitter_rank=*/0);
-    this->saveMasterGroupNamesAsMapAndEstablishOrder_(group_names);
-    this->checkGrupSlavGroupNames_();
+    // If size == 0, master_group_names_ maps remain empty (history matching mode)
 }
 
 template <class Scalar>
@@ -326,7 +479,7 @@ receiveSlaveNameFromMasterProcess_() {
             this->slave_master_comm_,
             MPI_STATUS_IGNORE
         );
-        this->logger_.info("Received slave name size from master process rank 0");
+        this->logger_.debug("Received slave name size from master");
         slave_name.resize(size+1); // +1 for the null terminator
         MPI_Recv(
             slave_name.data(),
@@ -338,7 +491,7 @@ receiveSlaveNameFromMasterProcess_() {
             MPI_STATUS_IGNORE
         );
         slave_name[size] = '\0';  // Add null terminator
-        this->logger_.info("Received slave name from master process rank 0");
+        this->logger_.debug("Received slave name from master");
     }
     this->comm_.broadcast(&size, /*count=*/1, /*emitter_rank=*/0);
     if (this->comm_.rank() != 0) {
@@ -376,11 +529,12 @@ saveMasterGroupNamesAsMapAndEstablishOrder_(const std::vector<char>& group_names
 template <class Scalar>
 void
 ReservoirCouplingSlave<Scalar>::
-sendActivationDateToMasterProcess_() const
+sendActivationDateToMasterProcess_()
 {
+    auto [activation_date, history_matching_mode] = this->getGrupSlavActivationDateAndCheckHistoryMatchingMode_();
+    this->history_matching_mode_ = history_matching_mode;
     if (this->comm_.rank() == 0) {
         // NOTE: The master process will use this date to check that no slave starts before the master
-        double activation_date = this->getGrupSlavActivationDate_();
         // NOTE: See comment about error handling at the top of this file.
         MPI_Send(
             &activation_date,
@@ -390,7 +544,7 @@ sendActivationDateToMasterProcess_() const
             /*tag=*/static_cast<int>(MessageTag::SlaveActivationDate),
             this->slave_master_comm_
         );
-        this->logger_.info("Sent simulation activation date to master process from rank 0");
+        this->logger_.debug("Sent activation date to master");
    }
 }
 
@@ -411,7 +565,7 @@ sendActivationHandshakeToMasterProcess_() const
             /*tag=*/static_cast<int>(MessageTag::SlaveActivationHandshake),
             this->slave_master_comm_
         );
-        this->logger_.info("Sent simulation activation handshake to master process from rank 0");
+        this->logger_.debug("Sent activation handshake to master");
     }
     this->comm_.barrier();
 }
@@ -433,7 +587,7 @@ sendSimulationStartDateToMasterProcess_() const
             /*tag=*/static_cast<int>(MessageTag::SlaveSimulationStartDate),
             this->slave_master_comm_
         );
-        this->logger_.info("Sent simulation start date to master process from rank 0");
+        this->logger_.debug("Sent start date to master");
    }
 }
 
