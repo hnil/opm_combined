@@ -187,6 +187,21 @@ public:
             if (!continue_looping) break;
         }
         simulator_.problem().writeReports(timer);
+
+#ifdef RESERVOIR_COUPLING_ENABLED
+        // Clean up MPI intercommunicators before MPI_Finalize()
+        // Master sends terminate=1 signal; slave receives it and both call MPI_Comm_disconnect()
+        if (this->reservoirCouplingMaster_) {
+            this->reservoirCouplingMaster_->sendTerminateAndDisconnect();
+        }
+        else if (this->reservoirCouplingSlave_ && !this->reservoirCouplingSlave_->terminated()) {
+            // TODO: Implement GECON item 8: stop master process when a slave finishes
+            // Only call if not already terminated via maybeReceiveTerminateSignalFromMaster()
+            // (which happens when master finishes before slave reaches end of its loop)
+            this->reservoirCouplingSlave_->receiveTerminateAndDisconnect();
+        }
+#endif
+
         return finalize();
     }
 
@@ -201,18 +216,14 @@ public:
             auto rescoup = this->schedule()[report_step].rescoup();
             auto slave_count = rescoup.slaveCount();
             auto master_group_count = rescoup.masterGroupCount();
-            // - GRUPMAST and SLAVES keywords need to be specified at the same report step
-            // - They can only occur once in the schedule
-            if (slave_count > 0 && master_group_count > 0) {
+            // Master mode is enabled when SLAVES keyword is present.
+            // - Prediction mode: SLAVES + GRUPMAST (master allocates rates)
+            // - History mode: SLAVES only (master synchronizes time-stepping)
+            if (slave_count > 0) {
                 return true;
             }
-            else if (slave_count > 0 && master_group_count == 0) {
-                throw ReservoirCouplingError(
-                    "Inconsistent reservoir coupling master schedule: "
-                    "Slave count is greater than 0 but master group count is 0"
-                );
-            }
-            else if (slave_count == 0 && master_group_count > 0) {
+            else if (master_group_count > 0) {
+                // GRUPMAST without SLAVES is invalid
                 throw ReservoirCouplingError(
                     "Inconsistent reservoir coupling master schedule: "
                     "Master group count is greater than 0 but slave count is 0"
@@ -294,8 +305,8 @@ public:
         modelParam_.newton_max_iter_ = tuning.NEWTMX;
         modelParam_.newton_min_iter_ = tuning.NEWTMN;
         if (terminalOutput_) {
-            const auto msg = fmt::format("Tuning values: "
-                                         "MB: {:.2e}, CNV: {:.2e}, NEWTMN: {}, NEWTMX: {}",
+            const auto msg = fmt::format(fmt::runtime("Tuning values: "
+                                         "MB: {:.2e}, CNV: {:.2e}, NEWTMN: {}, NEWTMX: {}"),
                                          tuning.TRGMBE, tuning.TRGCNV, tuning.NEWTMN, tuning.NEWTMX);
             OpmLog::debug(msg);
             if (tuning.TRGTTE_has_value) {
@@ -351,6 +362,26 @@ public:
             }
             if (tuning.MNWRFP_has_value) {
                 OpmLog::warning("Tuning item 3-11 (MNWRFP) is not supported.");
+            }
+        }
+    }
+
+    void updateTUNINGDP(const TuningDp& tuning_dp)
+    {
+        // NOTE: If TUNINGDP item is _not_ set it should be 0.0
+        modelParam_.tolerance_max_dp_ = tuning_dp.TRGDDP;
+        modelParam_.tolerance_max_ds_ = tuning_dp.TRGDDS;
+        modelParam_.tolerance_max_drs_ = tuning_dp.TRGDDRS;
+        modelParam_.tolerance_max_drv_ = tuning_dp.TRGDDRV;
+
+        // Terminal warnings
+        if (terminalOutput_) {
+            // Warnings unsupported items
+            if (tuning_dp.TRGLCV_has_value) {
+                OpmLog::warning("TUNINGDP item 1 (TRGLCV) is not supported.");
+            }
+            if (tuning_dp.XXXLCV_has_value) {
+                OpmLog::warning("TUNINGDP item 2 (XXXLCV) is not supported.");
             }
         }
     }
@@ -447,6 +478,19 @@ public:
                         this->adaptiveTimeStepping_->updateNEXTSTEP(max_next_tstep);
                     }
                     result = max_next_tstep > 0;
+                }
+
+                if (events.hasEvent(ScheduleEvents::TUNINGDP_CHANGE)) {
+                    // Unset the event to not trigger it again on the next sub step
+                    schedule.clear_event(ScheduleEvents::TUNINGDP_CHANGE, reportStep);
+
+                    // Update TUNINGDP parameters
+                    // NOTE: Need to update both solver (model) and simulator since solver is re-created each report
+                    // step.
+                    const auto& sched_state = schedule[reportStep];
+                    const auto& tuning_dp = sched_state.tuning_dp();
+                    solver_->model().updateTUNINGDP(tuning_dp);
+                    this->updateTUNINGDP(tuning_dp);
                 }
 
                 const auto& wcycle = schedule[reportStep].wcycle.get();

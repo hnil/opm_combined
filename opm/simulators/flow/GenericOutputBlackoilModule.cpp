@@ -80,10 +80,9 @@ namespace {
         using SRegion = Opm::InterRegFlowMap::SingleRegion;
         auto regions = std::vector<SRegion>{};
         const auto fip_regions = summaryConfig.fip_regions_interreg_flow();
-        std::transform(fip_regions.begin(), fip_regions.end(),
-                       std::back_inserter(regions),
-                       [&fprops = eclState.fieldProps()](const auto& arrayName)
-                       { return SRegion{arrayName, std::cref(fprops.get_int(arrayName))}; });
+        std::ranges::transform(fip_regions, std::back_inserter(regions),
+                               [&fprops = eclState.fieldProps()](const auto& arrayName)
+                               { return SRegion{arrayName, std::cref(fprops.get_int(arrayName))}; });
 
         return regions;
     }
@@ -126,6 +125,7 @@ GenericOutputBlackoilModule(const EclipseState& eclState,
                             const SummaryState& summaryState,
                             const std::string& moduleVersion,
                             RSTConv::LocalToGlobalCellFunc globalCell,
+                            std::function<bool(const unsigned)> isInterior,
                             const Parallel::Communication& comm,
                             bool enableEnergy,
                             bool constantTemperature,
@@ -155,7 +155,7 @@ GenericOutputBlackoilModule(const EclipseState& eclState,
     , enableSaltPrecipitation_(enableSaltPrecipitation)
     , enableExtbo_(enableExtbo)
     , enableBioeffects_(enableBioeffects)
-    , flowsC_(schedule, summaryConfig)
+    , flowsC_(schedule, summaryConfig, isInterior)
     , rftC_(eclState_, schedule_,
             [this](const std::string& wname) { return this->isOwnedByCurrentRank(wname); },
             [this](const std::string& wname) { return this->isOnCurrentRank(wname); })
@@ -539,9 +539,9 @@ setRestart(const data::Solution& sol,
         std::pair{"TEMP",     &temperature_},
     };
 
-    std::for_each(fields.begin(), fields.end(),
-                  [&assign](const auto& p)
-                  { assign(p.first, *p.second); });
+    std::ranges::for_each(fields,
+                          [&assign](const auto& p)
+                          { assign(p.first, *p.second); });
 
     if (this->bioeffectsC_.allocated()) {
         // Biofilms for gas-water systems; MICP only for water systems
@@ -660,7 +660,7 @@ doAllocBuffers(const unsigned bufferSize,
     }
 
     const bool alloc_fields = isRestart || (schedule_.write_rst_file(reportStepNum) && !substep);
-    this->flowsC_.allocate(bufferSize, numOutputNnc, alloc_fields, rstKeywords);
+    this->flowsC_.allocate(bufferSize, summaryConfig_, numOutputNnc, alloc_fields, rstKeywords);
 
     // Field data should be allocated
     // 1) When we want to restart
@@ -831,7 +831,7 @@ doAllocBuffers(const unsigned bufferSize,
     };
 
     using PhaseArray = std::array<ScalarBuffer,numPhases>;
-    std::for_each(entries.begin(), entries.end(),
+    std::ranges::for_each(entries,
                   [&handleScalarEntry, &getName, &rstKeywords](const auto& entry)
                   {
                       std::visit(VisitorOverloadSet{
@@ -980,7 +980,7 @@ int GenericOutputBlackoilModule<FluidSystem>::
 regionMax(const std::vector<int>& region,
           const Parallel::Communication& comm)
 {
-    const auto max_value = region.empty() ? 0 : *std::max_element(region.begin(), region.end());
+    const auto max_value = region.empty() ? 0 : *std::ranges::max_element(region);
     return comm.max(max_value);
 }
 

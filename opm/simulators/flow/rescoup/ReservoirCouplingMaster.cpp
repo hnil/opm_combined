@@ -56,7 +56,8 @@ ReservoirCouplingMaster(
     comm_{comm},
     schedule_{schedule},
     argc_{argc},
-    argv_{argv}
+    argv_{argv},
+    logger_{comm}
 {
     this->activation_date_ = this->getMasterActivationDate_();
 }
@@ -99,27 +100,25 @@ getMasterGroupCanonicalIdx(
 template <class Scalar>
 Scalar
 ReservoirCouplingMaster<Scalar>::
-getMasterGroupInjectionRate(const std::string &group_name, ReservoirCoupling::Phase phase, bool res_rates) const
+getMasterGroupRate(
+    const std::string &group_name, ReservoirCoupling::Phase phase, ReservoirCoupling::RateKind kind
+) const
 {
-    if (res_rates) {
-        return this->report_step_data_->getMasterGroupInjectionReservoirRate(group_name, phase);
-    }
-    else {
+    using RateKind = ReservoirCoupling::RateKind;
+    switch (kind) {
+    case RateKind::InjectionSurface:
         return this->report_step_data_->getMasterGroupInjectionSurfaceRate(group_name, phase);
-    }
-}
-
-template <class Scalar>
-Scalar
-ReservoirCouplingMaster<Scalar>::
-getMasterGroupProductionRate(const std::string &group_name, ReservoirCoupling::Phase phase, bool res_rates) const
-{
-    if (res_rates) {
+    case RateKind::InjectionReservoir:
+        return this->report_step_data_->getMasterGroupInjectionReservoirRate(group_name, phase);
+    case RateKind::ProductionSurface:
+        return this->report_step_data_->getMasterGroupProductionSurfaceRate(group_name, phase);
+    case RateKind::ProductionNetworkSurface:
+        return this->report_step_data_->getMasterGroupNetworkProductionSurfaceRate(group_name, phase);
+    case RateKind::ProductionReservoir:
         return this->report_step_data_->getMasterGroupProductionReservoirRate(group_name, phase);
     }
-    else {
-        return this->report_step_data_->getMasterGroupProductionSurfaceRate(group_name, phase);
-    }
+    // Should be unreachable, but silences compiler warnings about missing return
+    RCOUP_LOG_THROW(std::logic_error, "Unknown RateKind");
 }
 
 template <class Scalar>
@@ -136,7 +135,7 @@ int
 ReservoirCouplingMaster<Scalar>::
 getSlaveIdx(const std::string &slave_name) const
 {
-    auto it = std::find(this->slave_names_.begin(), this->slave_names_.end(), slave_name);
+    const auto it = std::ranges::find(this->slave_names_, slave_name);
     if (it != this->slave_names_.end()) {
         return std::distance(this->slave_names_.begin(), it);
     }
@@ -161,7 +160,7 @@ initStartOfReportStep(int report_step_idx)
 {
     assert(this->report_step_data_);
     this->report_step_data_->setReportStepIdx(report_step_idx);
-    this->logger_.info("Initializing start of report step");
+    this->logger_.debug("Initializing start of report step");
 }
 
 template <class Scalar>
@@ -214,8 +213,10 @@ maybeSpawnSlaveProcesses(int report_step)
     }
     const auto& rescoup = this->schedule_[report_step].rescoup();
     auto slave_count = rescoup.slaveCount();
-    auto master_group_count = rescoup.masterGroupCount();
-    if (slave_count > 0 && master_group_count > 0) {
+    // Spawn slaves when SLAVES keyword is present.
+    // - Prediction mode: SLAVES + GRUPMAST (master allocates rates)
+    // - History mode: SLAVES only (master synchronizes time-stepping)
+    if (slave_count > 0) {
         ReservoirCouplingSpawnSlaves<Scalar> spawn_slaves{*this, rescoup};
         spawn_slaves.spawn();
     }
@@ -291,6 +292,20 @@ numSlavesStarted() const
 }
 
 template <class Scalar>
+std::size_t
+ReservoirCouplingMaster<Scalar>::
+numActivatedSlaves() const
+{
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < this->slave_activation_status_.size(); ++i) {
+        if (this->slave_activation_status_[i] != 0) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+template <class Scalar>
 void
 ReservoirCouplingMaster<Scalar>::
 receiveNextReportDateFromSlaves()
@@ -358,6 +373,31 @@ resizeNextReportDates(int size)
 template <class Scalar>
 void
 ReservoirCouplingMaster<Scalar>::
+sendDontTerminateSignalToSlaves()
+{
+    // Send "don't terminate" signal (value=0) to all spawned slaves.
+    // This is called at the start of each iteration in the master's substep loop.
+    // We send to all spawned slaves, not just activated ones, because even non-activated
+    // slaves are running and waiting at the terminate signal receive point.
+    if (this->comm_.rank() == 0) {
+        int terminate_signal = 0;
+        for (std::size_t i = 0; i < this->numSlavesStarted(); i++) {
+            // NOTE: See comment about error handling at the top of this file.
+            MPI_Send(
+                &terminate_signal,
+                /*count=*/1,
+                /*datatype=*/MPI_INT,
+                /*dest_rank=*/0,
+                /*tag=*/static_cast<int>(MessageTag::SlaveProcessTermination),
+                this->master_slave_comm_[i]
+            );
+        }
+    }
+}
+
+template <class Scalar>
+void
+ReservoirCouplingMaster<Scalar>::
 sendInjectionTargetsToSlave(std::size_t slave_idx,
                             const std::vector<InjectionGroupTarget>& injection_targets) const
 {
@@ -368,22 +408,56 @@ sendInjectionTargetsToSlave(std::size_t slave_idx,
 template <class Scalar>
 void
 ReservoirCouplingMaster<Scalar>::
-sendNumGroupTargetsToSlave(std::size_t slave_idx,
+sendNumGroupConstraintsToSlave(std::size_t slave_idx,
                            std::size_t num_injection_targets,
-                           std::size_t num_production_targets) const
+                           std::size_t num_production_constraints) const
 {
     assert(this->report_step_data_);
-    this->report_step_data_->sendNumGroupTargetsToSlave(slave_idx, num_injection_targets, num_production_targets);
+    this->report_step_data_->sendNumGroupConstraintsToSlave(slave_idx, num_injection_targets, num_production_constraints);
 }
 
 template <class Scalar>
 void
 ReservoirCouplingMaster<Scalar>::
-sendProductionTargetsToSlave(std::size_t slave_idx,
-                             const std::vector<ProductionGroupTarget>& production_targets) const
+sendProductionConstraintsToSlave(std::size_t slave_idx,
+                             const std::vector<ProductionGroupConstraints>& production_constraints) const
 {
     assert(this->report_step_data_);
-    this->report_step_data_->sendProductionTargetsToSlave(slave_idx, production_targets);
+    this->report_step_data_->sendProductionConstraintsToSlave(slave_idx, production_constraints);
+}
+
+template <class Scalar>
+void
+ReservoirCouplingMaster<Scalar>::
+sendTerminateAndDisconnect()
+{
+    // Step 1: Send terminate signal (value=1) to all spawned slaves (only from rank 0)
+    // We send to all spawned slaves, not just activated ones, because even non-activated
+    // slaves are running and waiting at the terminate signal receive point.
+    if (this->comm_.rank() == 0) {
+        int terminate_signal = 1;
+        for (std::size_t i = 0; i < this->numSlavesStarted(); i++) {
+            this->logger_.info(fmt::format(
+                "Sending terminate signal to slave process: {}", this->slave_names_[i]));
+            // NOTE: See comment about error handling at the top of this file.
+            MPI_Send(
+                &terminate_signal,
+                /*count=*/1,
+                /*datatype=*/MPI_INT,
+                /*dest_rank=*/0,
+                /*tag=*/static_cast<int>(MessageTag::SlaveProcessTermination),
+                this->master_slave_comm_[i]
+            );
+        }
+    }
+    // Step 2: Disconnect intercommunicators (collective operation - all ranks must participate)
+    for (std::size_t i = 0; i < this->numSlavesStarted(); i++) {
+        MPI_Comm_disconnect(&this->master_slave_comm_[i]);
+        if (this->comm_.rank() == 0) {
+            this->logger_.info(fmt::format(
+                "Disconnected intercommunicator with slave: {}", this->slave_names_[i]));
+        }
+    }
 }
 
 template <class Scalar>

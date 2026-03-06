@@ -768,7 +768,12 @@ namespace Opm
 
         const auto& summary_state = simulator.vanguard().summaryState();
         updateWellStateFromPrimaryVariables(well_state, summary_state, deferred_logger);
-        Base::calculateReservoirRates(simulator.vanguard().eclState().runspec().co2Storage(), well_state.well(this->index_of_well_));
+
+        // For injectors in a co2 storage case or a thermal case
+        // we convert to reservoir rates using the well bhp and temperature
+        const bool isThermal = simulator.vanguard().eclState().getSimulationConfig().isThermal();
+        const bool co2store = simulator.vanguard().eclState().runspec().co2Storage();
+        Base::calculateReservoirRates( (isThermal || co2store), well_state.well(this->index_of_well_));
     }
 
 
@@ -830,8 +835,8 @@ namespace Opm
         // TODO: not handling solvent related here for now
 
         // initialize all the values to be zero to begin with
-        std::fill(this->ipr_a_.begin(), this->ipr_a_.end(), 0.);
-        std::fill(this->ipr_b_.begin(), this->ipr_b_.end(), 0.);
+        std::ranges::fill(this->ipr_a_, 0.0);
+        std::ranges::fill(this->ipr_b_, 0.0);
 
         for (int perf = 0; perf < this->number_of_local_perforations_; ++perf) {
             std::vector<Scalar> mob(this->num_conservation_quantities_, 0.0);
@@ -950,8 +955,8 @@ namespace Opm
             */
         }
 
-        std::fill(ws.implicit_ipr_a.begin(), ws.implicit_ipr_a.end(), 0.);
-        std::fill(ws.implicit_ipr_b.begin(), ws.implicit_ipr_b.end(), 0.);
+        std::ranges::fill(ws.implicit_ipr_a, 0.0);
+        std::ranges::fill(ws.implicit_ipr_b, 0.0);
 
         auto inj_controls = Well::InjectionControls(0);
         auto prod_controls = Well::ProductionControls(0);
@@ -1355,8 +1360,8 @@ namespace Opm
             {
                 const auto& iq = model.intensiveQuantities(cell, /* time_idx = */ 0);
 
-                std::transform(phases.begin(), phases.end(), mob.begin(),
-                               [&iq](const int phase) { return iq.mobility(phase).value(); });
+                std::ranges::transform(phases, mob.begin(),
+                                       [&iq](const int phase) { return iq.mobility(phase).value(); });
             },
 
             // densityInCell: Reservoir condition phase densities in
@@ -1367,8 +1372,8 @@ namespace Opm
             {
                 const auto& fs = model.intensiveQuantities(cell, /* time_idx = */ 0).fluidState();
 
-                std::transform(phases.begin(), phases.end(), rho.begin(),
-                               [&fs](const int phase) { return fs.density(phase).value(); });
+                std::ranges::transform(phases, rho.begin(),
+                                       [&fs](const int phase) { return fs.density(phase).value(); });
             }
         };
 
@@ -2304,7 +2309,7 @@ namespace Opm
 
         if (bhpAtLimit) {
             auto v = frates(*bhpAtLimit);
-            if (std::all_of(v.cbegin(), v.cend(), [](Scalar i){ return i <= 0; }) ) {
+            if (std::ranges::all_of(v, [](Scalar i) { return i <= 0; })) {
                 return bhpAtLimit;
             }
         }
@@ -2334,7 +2339,7 @@ namespace Opm
         if (bhpAtLimit) {
             // should we use fratesIter here since fratesIter is used in computeBhpAtThpLimitProd above?
             auto v = frates(*bhpAtLimit);
-            if (std::all_of(v.cbegin(), v.cend(), [](Scalar i){ return i <= 0; }) ) {
+            if (std::ranges::all_of(v, [](Scalar i) { return i <= 0; })) {
                 return bhpAtLimit;
             }
         }

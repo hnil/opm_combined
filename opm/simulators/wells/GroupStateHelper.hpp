@@ -22,6 +22,7 @@
 #include <opm/simulators/wells/rescoup/RescoupProxy.hpp>
 
 #include <opm/common/TimingMacros.hpp>
+#include <opm/input/eclipse/Schedule/ResCoup/GrupSlav.hpp>
 #include <opm/input/eclipse/EclipseState/Grid/FieldPropsManager.hpp>
 #include <opm/input/eclipse/Schedule/Group/GPMaint.hpp>
 #include <opm/input/eclipse/Schedule/Group/GSatProd.hpp>
@@ -32,6 +33,7 @@
 #include <opm/material/fluidsystems/PhaseUsageInfo.hpp>
 #include <opm/simulators/utils/DeferredLogger.hpp>
 #include <opm/simulators/utils/gatherDeferredLogger.hpp>
+#include <opm/simulators/utils/DeferredLoggingErrorHelpers.hpp>
 #include <opm/simulators/wells/GroupState.hpp>
 #include <opm/simulators/wells/VFPProdProperties.hpp>
 #include <opm/simulators/wells/WellState.hpp>
@@ -191,6 +193,8 @@ public:
         bool do_mpi_gather_{true};         // Whether to gather messages across MPI ranks
     };
 
+    using GroupTarget = typename SingleWellState<Scalar, IndexTraits>::GroupTarget;
+
     GroupStateHelper(WellState<Scalar, IndexTraits>& well_state,
                     GroupState<Scalar>& group_state,
                     const Schedule& schedule,
@@ -219,6 +223,9 @@ public:
                                                       const std::vector<Scalar>& resv_coeff,
                                                       const bool check_guide_rate) const;
 
+    std::pair<Group::ProductionCMode, Scalar>
+    checkGroupProductionConstraints(const Group& group) const;
+
     const Parallel::Communication& comm() const { return this->comm_; }
 
     /// @brief Get the deferred logger
@@ -233,30 +240,48 @@ public:
 
     std::vector<Scalar> getGroupRatesAvailableForHigherLevelControl(const Group& group, const bool is_injector) const;
 
-    Scalar getGuideRate(const std::string& name, const GuideRateModel::Target target) const;
-
     Scalar getInjectionGroupTarget(const Group& group,
                                    const Phase& injection_phase,
                                    const std::vector<Scalar>& resv_coeff) const;
 
+    /// @brief Get the guide rate target mode for an injection phase
+    /// @param injection_phase The injection phase (WATER, OIL, or GAS)
+    /// @return The corresponding GuideRateModel::Target for the injection phase
+    GuideRateModel::Target getInjectionGuideTargetMode(Phase injection_phase) const;
+
     Scalar getProductionGroupTarget(const Group& group) const;
+
+    /// Get the production target for a specific control mode (not necessarily the active one).
+    Scalar getProductionGroupTargetForMode(const Group& group,
+                                           const Group::ProductionCMode cmode) const;
+
+    /// @brief Get the guide rate target mode for a production group
+    /// @param group The production group
+    /// @return The GuideRateModel::Target based on the group's production control mode
+    GuideRateModel::Target getProductionGuideTargetMode(const Group& group) const;
+
+    std::pair<Scalar, Group::ProductionCMode>
+    getAutoChokeGroupProductionTargetRate(const Group& bottom_group,
+                                          const Group& group,
+                                          const std::vector<Scalar>& resv_coeff,
+                                          Scalar efficiencyFactor) const;
 
     GuideRate::RateVector getProductionGroupRateVector(const std::string& group_name) const;
 
-    std::optional<Scalar> getWellGroupTargetInjector(const std::string& name,
-                                                     const std::string& parent,
-                                                     const Group& group,
-                                                     const Scalar* rates,
-                                                     const Phase injection_phase,
-                                                     const Scalar efficiency_factor,
-                                                     const std::vector<Scalar>& resv_coeff) const;
+    std::optional<GroupTarget> getWellGroupTargetInjector(const std::string& name,
+                                                          const std::string& parent,
+                                                          const Group& group,
+                                                          const Scalar* rates,
+                                                          const Phase injection_phase,
+                                                          const Scalar efficiency_factor,
+                                                          const std::vector<Scalar>& resv_coeff) const;
 
-    std::optional<Scalar> getWellGroupTargetProducer(const std::string& name,
-                                                     const std::string& parent,
-                                                     const Group& group,
-                                                     const Scalar* rates,
-                                                     const Scalar efficiency_factor,
-                                                     const std::vector<Scalar>& resv_coeff) const;
+    std::optional<GroupTarget> getWellGroupTargetProducer(const std::string& name,
+                                                          const std::string& parent,
+                                                          const Group& group,
+                                                          const Scalar* rates,
+                                                          const Scalar efficiency_factor,
+                                                          const std::vector<Scalar>& resv_coeff) const;
 
     GuideRate::RateVector getWellRateVector(const std::string& name) const;
 
@@ -289,6 +314,8 @@ public:
     bool isReservoirCouplingMasterGroup(const Group& group) const { return rescoup_.isMasterGroup(group.name()); }
 
     bool isReservoirCouplingSlave() const { return rescoup_.isSlave(); }
+
+    bool isReservoirCouplingSlaveGroup(const Group& group) const { return rescoup_.isSlaveGroup(group.name()); }
 
     constexpr int numPhases() const {
         return this->wellState().numPhases();
@@ -427,6 +454,19 @@ public:
 
     void updateReservoirRatesInjectionGroups(const Group& group);
 
+#ifdef RESERVOIR_COUPLING_ENABLED
+    /// @brief Update the slave's GroupState cmodes from the master's active cmodes.
+    ///
+    /// For each slave group with a master-imposed target, sets the GroupState
+    /// production/injection control mode to match the master's cmode. This ensures
+    /// that all downstream consumers (constraint checks, guide rate fractions,
+    /// well equation assembly) evaluate the correct rate type.
+    ///
+    /// The update is skipped when the GRUPSLAV filter flag is SLAV, meaning
+    /// the slave ignores the master's control for that rate type.
+    void updateSlaveGroupCmodesFromMaster();
+#endif
+
     void updateState(WellState<Scalar, IndexTraits>& well_state, GroupState<Scalar>& group_state);
 
     void updateSurfaceRatesInjectionGroups(const Group& group);
@@ -493,6 +533,13 @@ private:
                                         FractionLambda&& local_fraction_lambda,
                                         bool do_addback) const;
 
+    std::pair<Group::ProductionCMode, Scalar>
+    checkProductionRateConstraint_(const Group& group,
+                                   Group::ProductionCMode cmode,
+                                   Group::ProductionCMode currentControl,
+                                   Scalar target,
+                                   Scalar current_rate) const;
+
     //! \brief Compute partial efficiency factor for addback calculation.
     //!
     //! The addback in constraint checking must use the partial efficiency factor
@@ -508,7 +555,31 @@ private:
 
     std::string controlGroup_(const Group& group) const;
 
+    #ifdef RESERVOIR_COUPLING_ENABLED
+    /// @brief Get the effective production limit for a group and rate type,
+    /// combining master limit, slave-local target, and GRUPSLAV filter flag.
+    ///
+    /// If the master sent a per-rate-type limit for this group and rate type,
+    /// the filter flag determines which value to use:
+    /// - MAST: return master limit
+    /// - BOTH: return min(master limit, slave_local_target)
+    /// - SLAV: return slave_local_target
+    ///
+    /// @param gname Slave group name
+    /// @param rate_type The production rate type to check
+    /// @param slave_local_target The slave's own target from GCONPROD
+    /// @return The effective limit to apply
+    Scalar getEffectiveProductionLimit_(const std::string& gname,
+                                        Group::ProductionCMode rate_type,
+                                        Scalar slave_local_target) const;
+#endif  // RESERVOIR_COUPLING_ENABLED
+
     GuideRate::RateVector getGuideRateVector_(const std::vector<Scalar>& rates) const;
+
+    Scalar getInjectionGroupTargetForMode_(const Group& group,
+        const Phase& injection_phase,
+        const std::vector<Scalar>& resv_coeff,
+        const Group::InjectionCMode cmode) const;
 
     //! \brief Find the local reduction level in a group chain.
     //!
@@ -521,25 +592,38 @@ private:
     //! \param injection_phase Phase for injection groups (ignored for production)
     //! \return The local reduction level (0 if no intermediate group qualifies)
     std::size_t getLocalReductionLevel_(const std::vector<std::string>& chain,
-                                        bool is_production_group,
-                                        Phase injection_phase) const;
+        bool is_production_group,
+        Phase injection_phase) const;
+
+#ifdef RESERVOIR_COUPLING_ENABLED
+    ReservoirCoupling::GrupSlav::FilterFlag getInjectionFilterFlag_(const std::string& group_name,
+                                                                    const Phase injection_phase) const;
+
+    ReservoirCoupling::GrupSlav::FilterFlag getProductionFilterFlag_(const std::string& group_name,
+                                                                     const Group::ProductionCMode cmode) const;
 
     Scalar getReservoirCouplingMasterGroupRate_(const Group& group,
                                                 const int phase_pos,
-                                                const bool res_rates,
-                                                const bool is_injector) const;
+                                                const ReservoirCoupling::RateKind kind) const;
+#endif
+
+    Scalar getProductionConstraintTarget_(const Group& group,
+                                          Group::ProductionCMode cmode,
+                                          const Group::ProductionControls& controls) const;
+
+    Scalar getProductionGroupTargetForMode_(const Group& group, const Group::ProductionCMode cmode) const;
 
     Scalar getSatelliteRate_(const Group& group,
-        const int phase_pos,
-        const bool res_rates,
-        const bool is_injector) const;
+                             const int phase_pos,
+                             const bool res_rates,
+                             const bool is_injector) const;
 
     /// Check if a production auto choke group is underperforming its target rate.
     /// Returns true if the group's current rate is below its allocated target,
     /// which means wells should be excluded from the GCW count.
     bool isAutoChokeGroupUnderperforming_(const Group& group) const;
 
-/// check if well/group bottom is a sub well/group of the group top
+    /// check if well/group bottom is a sub well/group of the group top
     bool isInGroupChainTopBot_(const std::string& bottom, const std::string& top) const;
 
     bool isSatelliteGroup_(const Group& group) const;
@@ -555,6 +639,8 @@ private:
                                     bool res_rates) const;
 
     std::optional<GSatProd::GSatProdGroupProp::Rate> selectRateComponent_(const int phase_pos) const;
+
+    Scalar sumProductionRateForControlMode_(const Group& group, Group::ProductionCMode cmode) const;
 
     int updateGroupControlledWellsRecursive_(const std::string& group_name,
                                              const bool is_production_group,
@@ -644,7 +730,32 @@ GroupStateHelper<Scalar, IndexTraits>::updateGpMaintTargetForGroups(const Group&
     const auto& region = gpm->region();
     if (!region)
         return;
-
+    if (this->isReservoirCouplingMasterGroup(group)) {
+        // GPMAINT is not supported for reservoir coupling master groups since master groups do not have
+        //   subordinate wells in the master reservoir, so the slaves cannot influence the master reservoir's
+        //   average pressure.
+        //   Even specifying GPMAINT on a group superior to the master group might not make sense, since if the
+        //   superior target is distributed down to the master group with guide rate fractions, adjusting
+        //   the master group's target (that is sent to the slave) could only indirectly influence the master
+        //   reservoir's average pressure by affecting the guide rate fractions distributed to actual wells
+        //   in the master reservoir.
+        OPM_DEFLOG_THROW(
+            std::runtime_error,
+            "GPMAINT is not supported for reservoir coupling master groups.",
+            this->deferredLogger()
+        );
+        return;
+    }
+    else if (this->isReservoirCouplingSlaveGroup(group)) {
+        // GPMAINT is not supported for reservoir coupling slave groups since their targets will be overridden
+        //   by the corresponding master group's target anyway.
+        OPM_DEFLOG_THROW(
+            std::runtime_error,
+            "GPMAINT is not supported for reservoir coupling slave groups.",
+            this->deferredLogger()
+        );
+        return;
+    }
     const auto [name, number] = *region;
     const Scalar error = gpm->pressure_target() - regional_values.at(name)->pressure(number);
     Scalar current_rate = 0.0;

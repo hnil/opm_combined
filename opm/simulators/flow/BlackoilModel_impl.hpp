@@ -37,12 +37,39 @@
 #include <opm/simulators/flow/countGlobalCells.hpp>
 
 #include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <functional>
 #include <iomanip>
 #include <limits>
-#include <stdexcept>
+#include <memory>
+#include <numeric>
 #include <sstream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
+#include <vector>
 
 #include <fmt/format.h>
+
+namespace {
+    template <typename TypeTag>
+    std::string_view
+    make_string(const typename Opm::BlackoilModel<TypeTag>::DebugFlags f)
+    {
+        using F = typename Opm::BlackoilModel<TypeTag>::DebugFlags;
+
+        switch (f) {
+        case F::STRICT:   return "Strict";
+        case F::RELAXED:  return "Relaxed";
+        case F::TUNINGDP: return "TuningDP";
+        }
+
+        return "< ??? >";
+    }
+} // Anonymous namespace
 
 namespace Opm {
 
@@ -101,13 +128,14 @@ prepareStep(const SimulatorTimerInterface& timer)
         simulator_.model().advanceTimeLevel();
     }
 
-    // Set the timestep size, episode index, and non-linear iteration index
-    // for the model explicitly. The model needs to know the report step/episode index
-    // because of timing dependent data despite the fact that flow uses its
-    // own time stepper. (The length of the episode does not matter, though.)
+    // Set the timestep size and episode index for the model explicitly.
+    // The model needs to know the report step/episode index because of
+    // timing dependent data despite the fact that flow uses its own time stepper.
+    // (The length of the episode does not matter, though.)
     simulator_.setTime(timer.simulationTimeElapsed());
     simulator_.setTimeStepSize(timer.currentStepLength());
-    simulator_.model().newtonMethod().setIterationIndex(0);
+
+    simulator_.problem().resetIterationForNewTimestep();
 
     simulator_.problem().beginTimeStep();
 
@@ -153,7 +181,6 @@ template <class TypeTag>
 void
 BlackoilModel<TypeTag>::
 initialLinearization(SimulatorReportSingle& report,
-                     const int iteration,
                      const int minIter,
                      const int maxIter,
                      const SimulatorTimerInterface& timer)
@@ -167,8 +194,11 @@ initialLinearization(SimulatorReportSingle& report,
 
     // -----------   Assemble   -----------
     try {
-        report += assembleReservoir(timer, iteration);
+        report += assembleReservoir(timer);
         report.assemble_time += perfTimer.stop();
+        // Mark timestep initialized after assembleReservoir(), because the well model's
+        // assemble() also uses needsTimestepInit() to trigger prepareTimeStep().
+        simulator_.problem().markTimestepInitialized();
     }
     catch (...) {
         report.assemble_time += perfTimer.stop();
@@ -182,8 +212,9 @@ initialLinearization(SimulatorReportSingle& report,
     perfTimer.start();
     // the step is not considered converged until at least minIter iterations is done
     {
-        auto convrep = getConvergence(timer, iteration, maxIter, residual_norms);
-        report.converged = convrep.converged() && iteration >= minIter;
+        auto convrep = getConvergence(timer, maxIter, residual_norms);
+        report.converged = convrep.converged() &&
+                           simulator_.problem().iterationContext().iteration() >= minIter;
         ConvergenceReport::Severity severity = convrep.severityOfWorstFailure();
         convergence_reports_.back().report.push_back(std::move(convrep));
 
@@ -211,13 +242,13 @@ template <class TypeTag>
 template <class NonlinearSolverType>
 SimulatorReportSingle
 BlackoilModel<TypeTag>::
-nonlinearIteration(const int iteration,
-                   const SimulatorTimerInterface& timer,
+nonlinearIteration(const SimulatorTimerInterface& timer,
                    NonlinearSolverType& nonlinear_solver)
 {
-    if (iteration == 0) {
-        // For each iteration we store in a vector the norms of the residual of
-        // the mass balance for each active phase, the well flux and the well equations.
+    // Model-level timestep initialization (once per timestep).
+    // markTimestepInitialized() is called later in initialLinearization(),
+    // after assembleReservoir() has triggered the well model's prepareTimeStep().
+    if (simulator_.problem().iterationContext().needsTimestepInit()) {
         residual_norms_history_.clear();
         conv_monitor_.reset();
         current_relaxation_ = 1.0;
@@ -229,19 +260,16 @@ nonlinearIteration(const int iteration,
     SimulatorReportSingle result;
     if (this->param_.nonlinear_solver_ != "nldd")
     {
-        result = this->nonlinearIterationNewton(iteration,
-                                                timer,
-                                                nonlinear_solver);
+        result = this->nonlinearIterationNewton(timer, nonlinear_solver);
     }
     else {
-        result = this->nlddSolver_->nonlinearIterationNldd(iteration,
-                                                           timer,
-                                                           nonlinear_solver);
+        result = this->nlddSolver_->nonlinearIterationNldd(timer, nonlinear_solver);
     }
 
     auto& rst_conv = simulator_.problem().eclWriter().mutableOutputModule().getConv();
     rst_conv.update(simulator_.model().linearizer().residual());
 
+    simulator_.problem().advanceIteration();
     return result;
 }
 
@@ -249,8 +277,7 @@ template <class TypeTag>
 template <class NonlinearSolverType>
 SimulatorReportSingle
 BlackoilModel<TypeTag>::
-nonlinearIterationNewton(const int iteration,
-                         const SimulatorTimerInterface& timer,
+nonlinearIterationNewton(const SimulatorTimerInterface& timer,
                          NonlinearSolverType& nonlinear_solver)
 {
     // -----------   Set up reports and timer   -----------
@@ -258,7 +285,6 @@ nonlinearIterationNewton(const int iteration,
     Dune::Timer perfTimer;
 
     this->initialLinearization(report,
-                               iteration,
                                this->param_.newton_min_iter_,
                                this->param_.newton_max_iter_,
                                timer);
@@ -341,11 +367,9 @@ nonlinearIterationNewton(const int iteration,
 template <class TypeTag>
 SimulatorReportSingle
 BlackoilModel<TypeTag>::
-assembleReservoir(const SimulatorTimerInterface& /* timer */,
-                  const int iterationIdx)
+assembleReservoir(const SimulatorTimerInterface& /* timer */)
 {
     // -------- Mass balance equations --------
-    simulator_.model().newtonMethod().setIterationIndex(iterationIdx);
     simulator_.problem().beginIteration();
     simulator_.model().linearizer().linearizeDomain();
     simulator_.problem().endIteration();
@@ -473,11 +497,11 @@ solveJacobianSystem(BVector& x)
             times[solver] = perfTimer.stop();
             perfTimer.reset();
             if (terminal_output_) {
-                OpmLog::debug(fmt::format("Solver time {}: {}", solver, times[solver]));
+                OpmLog::debug(fmt::format(fmt::runtime("Solver time {}: {}"), solver, times[solver]));
             }
         }
 
-        int fastest_solver = std::min_element(times.begin(), times.end()) - times.begin();
+        int fastest_solver = std::ranges::min_element(times) - times.begin();
         // Use timing on rank 0 to determine fastest, must be consistent across ranks.
         grid_.comm().broadcast(&fastest_solver, 1, 0);
         linear_solve_setup_time_ = setupTimes[fastest_solver];
@@ -507,6 +531,12 @@ BlackoilModel<TypeTag>::
 updateSolution(const BVector& dx)
 {
     OPM_TIMEBLOCK(updateSolution);
+    // Prepare to store solution update for convergence check
+    if (this->param_.tolerance_max_dp_ > 0.0 || this->param_.tolerance_max_ds_ > 0.0
+        || this->param_.tolerance_max_drs_ > 0.0 || this->param_.tolerance_max_drv_ > 0.0) {
+        prepareStoringSolutionUpdate();
+    }
+
     auto& newtonMethod = simulator_.model().newtonMethod();
     SolutionVector& solution = simulator_.model().solution(/*timeIdx=*/0);
 
@@ -522,6 +552,103 @@ updateSolution(const BVector& dx)
         OPM_TIMEBLOCK(invalidateAndUpdateIntensiveQuantities);
         simulator_.model().invalidateAndUpdateIntensiveQuantities(/*timeIdx=*/0);
     }
+
+    // Store solution update
+    if (this->param_.tolerance_max_dp_ > 0.0 || this->param_.tolerance_max_ds_ > 0.0
+        || this->param_.tolerance_max_drs_ > 0.0 || this->param_.tolerance_max_drv_  > 0.0) {
+        storeSolutionUpdate(dx);
+    }
+}
+
+template <class TypeTag>
+void
+BlackoilModel<TypeTag>::
+prepareStoringSolutionUpdate()
+{
+    // Init. solution update vector
+    unsigned nc = simulator_.model().numGridDof();
+    solUpd_.resize(nc);
+
+    const auto& elemMapper = simulator_.model().elementMapper();
+    const auto& gridView = simulator_.gridView();
+    for (const auto& elem : elements(gridView, Dune::Partitions::interior)) {
+        // Copy solution vector to transfer primary variables meaning
+        unsigned globalElemIdx = elemMapper.index(elem);
+        solUpd_[globalElemIdx] = simulator_.model().solution(/*timeIdx=*/0)[globalElemIdx];
+
+        // Ensure each element is zero
+        std::ranges::fill(solUpd_[globalElemIdx], 0.0);
+    }
+}
+
+template <class TypeTag>
+void
+BlackoilModel<TypeTag>::
+storeSolutionUpdate(const BVector& dx)
+{
+    const auto& elemMapper = simulator_.model().elementMapper();
+    const auto& gridView = simulator_.gridView();
+    for (const auto& elem : elements(gridView, Dune::Partitions::interior)) {
+        // Get cell vectors
+        unsigned globalElemIdx = elemMapper.index(elem);
+        auto& value = solUpd_[globalElemIdx];
+        const auto& update = dx[globalElemIdx];
+        assert(value.size() == update.size());
+
+        // Transfer update from dx to solution update container (SolutionVector type)
+        std::ranges::copy(update, value.begin());
+    }
+}
+
+template <class TypeTag>
+typename BlackoilModel<TypeTag>::MaxSolutionUpdateData
+BlackoilModel<TypeTag>::
+getMaxSolutionUpdate(const std::vector<unsigned>& ixCells)
+{
+    static constexpr bool enableSolvent = Indices::solventSaturationIdx >= 0;
+    static constexpr bool enableBrine = Indices::saltConcentrationIdx >= 0;
+
+    // Init output
+    Scalar dPMax = 0.0;
+    Scalar dSMax = 0.0;
+    Scalar dRsMax = 0.0;
+    Scalar dRvMax = 0.0;
+
+    // Loop over solution update, get the correct variables and calculate max.
+    for (const auto& ix : ixCells) {
+        const auto& value = solUpd_[ix];
+        for (int pvIdx = 0; pvIdx < static_cast<int>(value.size()); ++pvIdx) {
+            if (pvIdx == Indices::pressureSwitchIdx) {
+                dPMax = std::max(dPMax, std::abs(value[pvIdx]));
+            }
+            else if ( (pvIdx == Indices::waterSwitchIdx
+                       && value.primaryVarsMeaningWater() == PrimaryVariables::WaterMeaning::Sw)
+                      || (pvIdx == Indices::compositionSwitchIdx
+                          && value.primaryVarsMeaningGas() == PrimaryVariables::GasMeaning::Sg)
+                      || (enableSolvent && pvIdx == Indices::solventSaturationIdx
+                          && value.primaryVarsMeaningSolvent() == PrimaryVariables::SolventMeaning::Ss)
+                      || (enableBrine && enableSaltPrecipitation && pvIdx == Indices::saltConcentrationIdx
+                          && value.primaryVarsMeaningBrine() == PrimaryVariables::BrineMeaning::Sp) ) {
+                dSMax = std::max(dSMax, std::abs(value[pvIdx]));
+            }
+            else if (pvIdx == Indices::compositionSwitchIdx
+                     && value.primaryVarsMeaningGas() == PrimaryVariables::GasMeaning::Rs) {
+                dRsMax = std::max(dRsMax, std::abs(value[pvIdx]));
+            }
+            else if (pvIdx == Indices::compositionSwitchIdx
+                     && value.primaryVarsMeaningGas() == PrimaryVariables::GasMeaning::Rv) {
+                dRvMax = std::max(dRvMax, std::abs(value[pvIdx]));
+            }
+        }
+    }
+
+    // Communicate max values
+    dPMax = this->grid_.comm().max(dPMax);
+    dSMax = this->grid_.comm().max(dSMax);
+    dRsMax = this->grid_.comm().max(dRsMax);
+    dRvMax = this->grid_.comm().max(dRvMax);
+
+    return { dPMax, dSMax, dRsMax, dRvMax };
 }
 
 template <class TypeTag>
@@ -637,7 +764,7 @@ localConvergenceData(std::vector<Scalar>& R_sum,
 }
 
 template <class TypeTag>
-std::pair<std::vector<double>, std::vector<int>>
+typename BlackoilModel<TypeTag>::CnvPvSplitData
 BlackoilModel<TypeTag>::
 characteriseCnvPvSplit(const std::vector<Scalar>& B_avg, const double dt)
 {
@@ -677,6 +804,8 @@ characteriseCnvPvSplit(const std::vector<Scalar>& B_avg, const double dt)
 
     ElementContext elemCtx(this->simulator());
 
+    std::vector<unsigned> ixCells;
+
     OPM_BEGIN_PARALLEL_TRY_CATCH();
     for (const auto& elem : elements(gridView, Dune::Partitions::interior)) {
         // Skip cells of numerical Aquifer
@@ -697,6 +826,13 @@ characteriseCnvPvSplit(const std::vector<Scalar>& B_avg, const double dt)
 
         splitPV[ix] += static_cast<double>(pvValue);
         ++cellCntPV[ix];
+
+        // For dP and dS check, we need cell indices of [1] violations
+        if ( ix > 0 &&
+             (this->param_.tolerance_max_dp_ > 0.0 || this->param_.tolerance_max_ds_ > 0.0
+              || this->param_.tolerance_max_drs_ > 0.0 || this->param_.tolerance_max_drv_ > 0.0 ) ) {
+            ixCells.push_back(cell_idx);
+        }
     }
 
     OPM_END_PARALLEL_TRY_CATCH("BlackoilModel::characteriseCnvPvSplit() failed: ",
@@ -705,7 +841,7 @@ characteriseCnvPvSplit(const std::vector<Scalar>& B_avg, const double dt)
     this->grid_.comm().sum(splitPV  .data(), splitPV  .size());
     this->grid_.comm().sum(cellCntPV.data(), cellCntPV.size());
 
-    return cnvPvSplit;
+    return { cnvPvSplit, ixCells };
 }
 
 template <class TypeTag>
@@ -722,17 +858,30 @@ updateTUNING(const Tuning& tuning)
 }
 
 template <class TypeTag>
+void
+BlackoilModel<TypeTag>::
+updateTUNINGDP(const TuningDp& tuning_dp)
+{
+    // NOTE: If TUNINGDP item is _not_ set it should be 0.0
+    this->param_.tolerance_max_dp_ = tuning_dp.TRGDDP;
+    this->param_.tolerance_max_ds_ = tuning_dp.TRGDDS;
+    this->param_.tolerance_max_drs_ = tuning_dp.TRGDDRS;
+    this->param_.tolerance_max_drv_ = tuning_dp.TRGDDRV;
+}
+
+template <class TypeTag>
 ConvergenceReport
 BlackoilModel<TypeTag>::
 getReservoirConvergence(const double reportTime,
                         const double dt,
-                        const int iteration,
                         const int maxIter,
                         std::vector<Scalar>& B_avg,
                         std::vector<Scalar>& residual_norms)
 {
     OPM_TIMEBLOCK(getReservoirConvergence);
     using Vector = std::vector<Scalar>;
+
+    const auto& iterCtx = simulator_.problem().iterationContext();
 
     ConvergenceReport report{reportTime};
 
@@ -752,7 +901,8 @@ getReservoirConvergence(const double reportTime,
                                    numAquiferPvSumLocal,
                                    R_sum, maxCoeff, B_avg);
 
-    report.setCnvPoreVolSplit(this->characteriseCnvPvSplit(B_avg, dt),
+    auto cnvSplitData = this->characteriseCnvPvSplit(B_avg, dt);
+    report.setCnvPoreVolSplit(cnvSplitData.cnvPvSplit,
                               pvSum - numAquiferPvSum);
 
     // For each iteration, we need to determine whether to use the
@@ -763,11 +913,13 @@ getReservoirConvergence(const double reportTime,
     // iterations.  For positive values we use the relaxed tolerance
     // after the given number of iterations
     const bool relax_final_iteration_mb =
-        this->param_.min_strict_mb_iter_ < 0 && iteration == maxIter;
+        this->param_.min_strict_mb_iter_ < 0 && iterCtx.iteration() == maxIter;
 
-    const bool use_relaxed_mb = relax_final_iteration_mb ||
-        (this->param_.min_strict_mb_iter_ >= 0 &&
-         iteration >= this->param_.min_strict_mb_iter_);
+    const bool relax_iter_mb = this->param_.min_strict_mb_iter_ >= 0 &&
+                               iterCtx.shouldRelax(this->param_.min_strict_mb_iter_);
+
+    const bool use_relaxed_mb = relax_final_iteration_mb
+        || relax_iter_mb;
 
     // If min_strict_cnv_iter = -1 we use a relaxed tolerance for
     // the cnv for the last iterations.  For positive values we use
@@ -776,11 +928,10 @@ getReservoirConvergence(const double reportTime,
     // pore-volume less than relaxed_max_pv_fraction_.  Default
     // value of relaxed_max_pv_fraction_ is 0.03
     const bool relax_final_iteration_cnv =
-        this->param_.min_strict_cnv_iter_ < 0 && iteration == maxIter;
+        this->param_.min_strict_cnv_iter_ < 0 && iterCtx.iteration() == maxIter;
 
-    const bool relax_iter_cnv =
-        this->param_.min_strict_cnv_iter_ >= 0 &&
-        iteration >= this->param_.min_strict_cnv_iter_;
+    const bool relax_iter_cnv = this->param_.min_strict_cnv_iter_ >= 0 &&
+                                iterCtx.shouldRelax(this->param_.min_strict_cnv_iter_);
 
     // Note trailing parentheses here, just before the final
     // semicolon.  This is an immediately invoked function
@@ -792,33 +943,41 @@ getReservoirConvergence(const double reportTime,
 
         // [1]: tol < cnv <= relaxed
         // [2]: relaxed < cnv
-        return static_cast<Scalar>(cnvPvSplit[1] + cnvPvSplit[2]) <
-            this->param_.relaxed_max_pv_fraction_ * eligible;
+        Scalar cnvPvSum = static_cast<Scalar>(cnvPvSplit[1] + cnvPvSplit[2]);
+        return cnvPvSum < this->param_.relaxed_max_pv_fraction_ * eligible &&
+            cnvPvSum > 0.0;
     }();
 
-    const bool use_relaxed_cnv = relax_final_iteration_cnv
-        || relax_pv_fraction_cnv
-        || relax_iter_cnv;
-
-    if ((relax_final_iteration_mb || relax_final_iteration_cnv) &&
-        this->terminal_output_)
-    {
-        std::string message =
-            "Number of newton iterations reached its maximum "
-            "try to continue with relaxed tolerances:";
-
-        if (relax_final_iteration_mb) {
-            message += fmt::format("  MB: {:.1e}", param_.tolerance_mb_relaxed_);
-        }
-
-        if (relax_final_iteration_cnv) {
-            message += fmt::format(" CNV: {:.1e}", param_.tolerance_cnv_relaxed_);
-        }
-
-        OpmLog::debug(message);
+    // If tolerances for solution changes are met, we use the
+    // relaxed cnv tolerance. Note that all tolerances > 0.0
+    // must be met to enable use of relaxed cnv tolerance.
+    MaxSolutionUpdateData maxSolUpd;
+    const bool use_dp_tol = this->param_.tolerance_max_dp_ > 0.0;
+    const bool use_ds_tol = this->param_.tolerance_max_ds_ > 0.0;
+    const bool use_drs_tol = this->param_.tolerance_max_drs_ > 0.0;
+    const bool use_drv_tol = this->param_.tolerance_max_drv_ > 0.0;
+    const bool use_dsol_tol = use_dp_tol || use_ds_tol || use_drs_tol || use_drv_tol;
+    bool relax_dsol_cnv = false;
+    if (!iterCtx.isFirstGlobalIteration() && use_dsol_tol) {
+        maxSolUpd = getMaxSolutionUpdate(cnvSplitData.ixCells);
+        relax_dsol_cnv =
+            (!use_dp_tol || (maxSolUpd.dPMax > 0.0 && maxSolUpd.dPMax < this->param_.tolerance_max_dp_)) &&
+            (!use_ds_tol || (maxSolUpd.dSMax > 0.0 && maxSolUpd.dSMax < this->param_.tolerance_max_ds_)) &&
+            (!use_drs_tol || (maxSolUpd.dRsMax > 0.0 && maxSolUpd.dRsMax < this->param_.tolerance_max_drs_)) &&
+            (!use_drv_tol || (maxSolUpd.dRvMax > 0.0 && maxSolUpd.dRvMax < this->param_.tolerance_max_drv_));
     }
 
-    const auto tol_cnv = use_relaxed_cnv ? param_.tolerance_cnv_relaxed_ : param_.tolerance_cnv_;
+    // Determine if relaxed CNV tolerances should be used
+    const bool use_relaxed_cnv = relax_final_iteration_cnv
+        || relax_pv_fraction_cnv
+        || relax_iter_cnv
+        || relax_dsol_cnv;
+
+    // Ensure that CNV convergence criteria is met when max.
+    // solution change tolerances have been fulfilled
+    Scalar tolerance_cnv_relaxed = relax_dsol_cnv ? 1e20 : param_.tolerance_cnv_relaxed_;
+
+    const auto tol_cnv = use_relaxed_cnv ? tolerance_cnv_relaxed : param_.tolerance_cnv_;
     const auto tol_mb  = use_relaxed_mb ? param_.tolerance_mb_relaxed_ : param_.tolerance_mb_;
     const auto tol_cnv_energy = use_relaxed_cnv ? param_.tolerance_cnv_energy_relaxed_ : param_.tolerance_cnv_energy_;
     const auto tol_eb = use_relaxed_mb ? param_.tolerance_energy_balance_relaxed_ : param_.tolerance_energy_balance_;
@@ -878,12 +1037,12 @@ getReservoirConvergence(const double reportTime,
     }
 
     // Compute the Newton convergence per cell.
-    this->convergencePerCell(B_avg, dt, tol_cnv, tol_cnv_energy, iteration);
+    this->convergencePerCell(B_avg, dt, tol_cnv, tol_cnv_energy);
 
     // Output of residuals.
     if (this->terminal_output_) {
         // Only rank 0 does print to std::cout
-        if (iteration == 0) {
+        if (iterCtx.isFirstGlobalIteration()) {
             std::string msg = "Iter";
             for (int compIdx = 0; compIdx < numComp; ++compIdx) {
                 msg += "    MB(";
@@ -897,6 +1056,16 @@ getReservoirConvergence(const double reportTime,
                 msg += ") ";
             }
 
+            if (use_dsol_tol) {
+                msg += use_dp_tol ? "    DP     " : "";
+                msg += use_ds_tol ? "    DS     " : "";
+                msg += use_drs_tol ? "    DRS    " : "";
+                msg += use_drv_tol ? "    DRV    " : "";
+            }
+
+            msg += "   MBFLAG";
+            msg += "  CNVFLAG";
+
             OpmLog::debug(msg);
         }
 
@@ -904,7 +1073,7 @@ getReservoirConvergence(const double reportTime,
         const std::streamsize oprec = ss.precision(3);
         const std::ios::fmtflags oflags = ss.setf(std::ios::scientific);
 
-        ss << std::setw(4) << iteration;
+        ss << std::setw(4) << iterCtx.iteration();
         for (int compIdx = 0; compIdx < numComp; ++compIdx) {
             ss << std::setw(11) << mass_balance_residual[compIdx];
         }
@@ -912,6 +1081,38 @@ getReservoirConvergence(const double reportTime,
         for (int compIdx = 0; compIdx < numComp; ++compIdx) {
             ss << std::setw(11) << CNV[compIdx];
         }
+
+        if (use_dsol_tol) {
+            auto print_dsol =
+            [&] (bool use_tol, Scalar dsol) {
+                if (!use_tol) {
+                    return;
+                }
+                if (iterCtx.isFirstGlobalIteration() || dsol <= 0.0) {
+                    ss << std::string(5, ' ') << "-" << std::string(5, ' ');
+                }
+                else {
+                    ss << std::setw(11) << dsol;
+                }
+            };
+            print_dsol(use_dp_tol, maxSolUpd.dPMax);
+            print_dsol(use_ds_tol, maxSolUpd.dSMax);
+            print_dsol(use_drs_tol, maxSolUpd.dRsMax);
+            print_dsol(use_drv_tol, maxSolUpd.dRvMax);
+        }
+
+        const auto mb_flag = use_relaxed_mb
+            ? DebugFlags::RELAXED
+            : DebugFlags::STRICT;
+
+        const auto cnv_flag = relax_dsol_cnv ?
+            DebugFlags::TUNINGDP
+            : (use_relaxed_cnv
+               ? DebugFlags::RELAXED
+               : DebugFlags::STRICT);
+
+        ss << std::setw(9) << make_string<TypeTag>(mb_flag)
+           << std::setw(9) << make_string<TypeTag>(cnv_flag);
 
         ss.precision(oprec);
         ss.flags(oflags);
@@ -928,15 +1129,14 @@ BlackoilModel<TypeTag>::
 convergencePerCell(const std::vector<Scalar>& B_avg,
                    const double dt,
                    const double tol_cnv,
-                   const double tol_cnv_energy,
-                   const int iteration)
+                   const double tol_cnv_energy)
 {
     auto& rst_conv = simulator_.problem().eclWriter().mutableOutputModule().getConv();
     if (!rst_conv.hasConv()) {
         return;
     }
 
-    if (iteration == 0) {
+    if (simulator_.problem().iterationContext().isFirstGlobalIteration()) {
         rst_conv.prepareConv();
     }
 
@@ -973,7 +1173,6 @@ template <class TypeTag>
 ConvergenceReport
 BlackoilModel<TypeTag>::
 getConvergence(const SimulatorTimerInterface& timer,
-               const int iteration,
                const int maxIter,
                std::vector<Scalar>& residual_norms)
 {
@@ -982,14 +1181,14 @@ getConvergence(const SimulatorTimerInterface& timer,
     std::vector<Scalar> B_avg(numEq, 0.0);
     auto report = getReservoirConvergence(timer.simulationTimeElapsed(),
                                           timer.currentStepLength(),
-                                          iteration, maxIter, B_avg, residual_norms);
+                                          maxIter, B_avg, residual_norms);
     {
         OPM_TIMEBLOCK(getWellConvergence);
         report += wellModel().getWellConvergence(B_avg,
                                                  /*checkWellGroupControlsAndNetwork*/report.converged());
     }
 
-    conv_monitor_.checkPenaltyCard(report, iteration);
+    conv_monitor_.checkPenaltyCard(report, simulator_.problem().iterationContext().iteration());
 
     return report;
 }
