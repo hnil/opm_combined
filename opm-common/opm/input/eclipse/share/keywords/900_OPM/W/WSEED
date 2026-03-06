@@ -1,0 +1,67 @@
+{
+  "name": "WSEED",
+  "sections": [
+    "SCHEDULE"
+  ],
+  "items": [
+    {
+      "item": 1,
+      "name": "WELL",
+      "value_type": "STRING"
+    },
+    {
+      "item": 2,
+      "name": "I",
+      "value_type": "INT"
+    },
+    {
+      "item": 3,
+      "name": "J",
+      "value_type": "INT"
+    },
+    {
+      "item": 4,
+      "name": "K",
+      "value_type": "INT"
+    },
+    {
+      "item": 5,
+      "name": "NORMAL_X",
+      "value_type": "DOUBLE",
+      "dimension": "Length"
+    },
+    {
+      "item": 6,
+      "name": "NORMAL_Y",
+      "value_type": "DOUBLE",
+      "dimension": "Length"
+    },
+    {
+      "item": 7,
+      "name": "NORMAL_Z",
+      "value_type": "DOUBLE",
+      "dimension": "Length"
+    },
+    {
+      "item": 8,
+      "name": "SIZE_Z",
+      "value_type": "DOUBLE",
+      "dimension": "Length",
+      "default": 0.3
+    },
+    {
+      "item": 9,
+      "name": "SIZE_H",
+      "value_type": "DOUBLE",
+      "dimension": "Length",
+      "default": 0.3
+    },
+    {
+      "item": 10,
+      "name": "WIDTH",
+      "value_type": "DOUBLE",
+      "dimension": "Length",
+      "default": 1e-4
+    }
+  ]
+}

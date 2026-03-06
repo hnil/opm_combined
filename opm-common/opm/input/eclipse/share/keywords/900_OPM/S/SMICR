@@ -1,0 +1,12 @@
+{
+  "name": "SMICR",
+  "sections": [
+    "SOLUTION"
+  ],
+  "requires": ["WATER"],
+  "description": "Initial microbial concentration",
+  "data": {
+    "value_type": "DOUBLE",
+    "dimension": "Concentration"
+  }
+}

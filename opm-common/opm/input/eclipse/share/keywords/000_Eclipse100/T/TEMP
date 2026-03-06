@@ -1,0 +1,7 @@
+{
+  "name": "TEMP",
+  "sections": [
+    "RUNSPEC"
+  ],
+  "prohibits": ["THERMAL"]
+}

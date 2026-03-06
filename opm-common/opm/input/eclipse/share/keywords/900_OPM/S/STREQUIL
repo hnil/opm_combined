@@ -1,0 +1,108 @@
+{
+  "name": "STREQUIL",
+  "sections": [
+    "SOLUTION"
+  ],
+  "description": "The STREQUIL item is used when equilibrating the mechanics model. The item should consist of exactly one record for each EQUIL region",
+  "items": [
+    {
+      "item": 1,
+      "name": "DATUM_DEPTH",
+      "value_type": "DOUBLE",
+      "default": 0,
+      "dimension": "Length"
+    },
+    {
+      "item": 2,
+      "name": "DATUM_POSX",
+      "value_type": "DOUBLE",
+      "default": 0,
+      "dimension": "Length"
+    },
+    {
+      "item": 3,
+      "name": "DATUM_POSY",
+      "value_type": "DOUBLE",
+      "default": 0,
+      "dimension": "Length"
+    },
+    {
+      "item": 4,
+      "name": "STRESSXX",
+      "value_type": "DOUBLE",
+      "dimension": "Pressure"
+    },
+    {
+      "item": 5,
+      "name": "STRESSXXGRAD",
+      "value_type": "DOUBLE",
+      "dimension": "Pressure/Length"
+    },
+    {
+      "item": 6,
+      "name": "STRESSYY",
+      "value_type": "DOUBLE",
+      "dimension": "Pressure"
+    },
+    {
+      "item": 7,
+      "name": "STRESSYYGRAD",
+      "value_type": "DOUBLE",
+      "dimension": "Pressure/Length"
+    },
+    {
+      "item": 8,
+      "name": "STRESSZZ",
+      "value_type": "DOUBLE",
+      "dimension": "Pressure"
+    },
+    {
+      "item": 9,
+      "name": "STRESSZZGRAD",
+      "value_type": "DOUBLE",
+      "dimension": "Pressure/Length"
+    },
+    {
+      "item": 10,
+      "name": "STRESSXY",
+      "value_type": "DOUBLE",
+      "dimension": "Pressure",
+      "value": 0.0
+    },
+    {
+      "item": 11,
+      "name": "STRESSXYGRAD",
+      "value_type": "DOUBLE",
+      "dimension": "Pressure/Length",
+      "value": 0.0
+    },
+    {
+      "item": 10,
+      "name": "STRESSXZ",
+      "value_type": "DOUBLE",
+      "dimension": "Pressure",
+      "value": 0.0
+    },
+    {
+      "item": 11,
+      "name": "STRESSXZGRAD",
+      "value_type": "DOUBLE",
+      "dimension": "Pressure/Length",
+      "value": 0.0
+    },
+    {
+      "item": 12,
+      "name": "STRESSYZ",
+      "value_type": "DOUBLE",
+      "dimension": "Pressure",
+      "value": 0.0
+    },
+    {
+      "item": 13,
+      "name": "STRESSYZGRAD",
+      "value_type": "DOUBLE",
+      "dimension": "Pressure/Length",
+      "value": 0.0
+    }
+  ]
+}
