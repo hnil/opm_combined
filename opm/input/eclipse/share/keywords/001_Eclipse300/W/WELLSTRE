@@ -1,0 +1,20 @@
+{
+  "name": "WELLSTRE",
+  "sections": [
+    "SCHEDULE"
+  ],
+  "items": [
+    {
+      "item": 1,
+      "name": "STREAM",
+      "value_type": "STRING"
+    },
+    {
+      "item": 2,
+      "name": "COMPOSITIONS",
+      "value_type": "DOUBLE",
+      "dimension": "1",
+      "size_type": "ALL"
+    }
+  ]
+}

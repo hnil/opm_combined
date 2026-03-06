@@ -1,0 +1,12 @@
+{
+  "name": "THELCOEF",
+  "sections": [
+    "GRID"
+  ],
+  "description": "The THELCOEF item is used to set the thermal expansion coefficient for a cell in mechanics models.",
+  "prohibits": ["THELMEXR"],
+  "data": {
+    "value_type": "DOUBLE",
+    "dimension": "Pressure/AbsoluteTemperature"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "SOXYG",
+  "sections": [
+    "SOLUTION"
+  ],
+  "requires": ["MICP", "WATER"],
+  "description": "Initial oxygen concentration",
+  "data": {
+    "value_type": "DOUBLE",
+    "dimension": "Concentration"
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "name": "GROUP_PROBE_OPM",
+  "sections": [
+    "SUMMARY"
+  ],
+  "comment": "Group summary keywords only supported by OPM-flow",
+  "deck_names": [
+    "GAMIR",
+    "GAMIT",
+    "GAMPR",
+    "GAMPT",
+    "GGMIR",
+    "GGMIT",
+    "GGMPR",
+    "GGMPT",
+    "GMMIR",
+    "GMMIT",
+    "GMOIR",
+    "GMOIT",
+    "GMUIR",
+    "GMUIT",
+    "GMMPR",
+    "GMMPT",
+    "GMOPR",
+    "GMOPT",
+    "GMUPR",
+    "GMUPT"
+  ],
+  "size": 1,
+  "items": [
+    {
+      "name": "GROUPS",
+      "size_type": "ALL",
+      "value_type": "STRING"
+    }
+  ]
+}

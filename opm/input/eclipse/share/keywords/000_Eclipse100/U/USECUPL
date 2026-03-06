@@ -1,0 +1,17 @@
+{
+  "name": "USECUPL",
+  "sections": [
+    "SCHEDULE"
+  ],
+  "size": 1,
+  "items": [
+    {
+      "name": "BASE",
+      "value_type": "STRING"
+    },
+    {
+      "name": "FMT",
+      "value_type": "STRING"
+    }
+  ]
+}

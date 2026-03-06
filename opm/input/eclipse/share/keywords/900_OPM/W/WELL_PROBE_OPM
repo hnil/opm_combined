@@ -1,0 +1,40 @@
+{
+  "name": "WELL_PROBE_OPM",
+  "sections": [
+    "SUMMARY"
+  ],
+  "comment": "Well summary keywords only supported by OPM-flow",
+  "deck_names": [
+      "WAMIR",
+      "WAMIT",
+      "WAMPR",
+      "WAMPT",
+      "WINJFC",
+      "WINJFVR",
+      "WINJFVT",
+      "WGMIR",
+      "WGMIT",
+      "WGMPR",
+      "WGMPT",
+      "WMMIR",
+      "WMMIT",
+      "WMOIR",
+      "WMOIT",
+      "WMUIR",
+      "WMUIT",
+      "WMMPR",
+      "WMMPT",
+      "WMOPR",
+      "WMOPT",
+      "WMUPR",
+      "WMUPT"
+  ],
+  "size": 1,
+  "items": [
+    {
+      "name": "WELLS",
+      "value_type": "STRING",
+      "size_type": "ALL"
+    }
+  ]
+}
