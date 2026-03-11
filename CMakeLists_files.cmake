@@ -209,7 +209,16 @@ list (APPEND MAIN_SOURCE_FILES
   opm/simulators/utils/compressPartition.cpp
   opm/simulators/utils/gatherDeferredLogger.cpp
   opm/simulators/utils/readDeck.cpp
+  opm/simulators/utils/satfunc/GasPhaseConsistencyChecks.cpp
+  opm/simulators/utils/satfunc/OilPhaseConsistencyChecks.cpp
+  opm/simulators/utils/satfunc/PhaseCheckBase.cpp
   opm/simulators/utils/satfunc/RelpermDiagnostics.cpp
+  opm/simulators/utils/satfunc/SatfuncConsistencyCheckManager.cpp
+  opm/simulators/utils/satfunc/SatfuncConsistencyChecks.cpp
+  opm/simulators/utils/satfunc/ScaledSatfuncCheckPoint.cpp
+  opm/simulators/utils/satfunc/ThreePointHorizontalConsistencyChecks.cpp
+  opm/simulators/utils/satfunc/UnscaledSatfuncCheckPoint.cpp
+  opm/simulators/utils/satfunc/WaterPhaseConsistencyChecks.cpp
   opm/simulators/wells/ALQState.cpp
   opm/simulators/wells/BlackoilWellModelConstraints.cpp
   opm/simulators/wells/BlackoilWellModelGasLift.cpp
@@ -279,20 +288,6 @@ if (HAVE_AVX2_EXTENSION)
     opm/simulators/linalg/mixed/bslv.c)
   list (APPEND MAIN_SOURCE_FILES
     ${AVX2_SOURCE_FILES})
-endif()
-
-if (HAVE_ECL_INPUT)
-  list (APPEND MAIN_SOURCE_FILES
-    opm/simulators/utils/satfunc/GasPhaseConsistencyChecks.cpp
-    opm/simulators/utils/satfunc/OilPhaseConsistencyChecks.cpp
-    opm/simulators/utils/satfunc/PhaseCheckBase.cpp
-    opm/simulators/utils/satfunc/SatfuncConsistencyCheckManager.cpp
-    opm/simulators/utils/satfunc/SatfuncConsistencyChecks.cpp
-    opm/simulators/utils/satfunc/ScaledSatfuncCheckPoint.cpp
-    opm/simulators/utils/satfunc/ThreePointHorizontalConsistencyChecks.cpp
-    opm/simulators/utils/satfunc/UnscaledSatfuncCheckPoint.cpp
-    opm/simulators/utils/satfunc/WaterPhaseConsistencyChecks.cpp
-  )
 endif()
 
 if (Damaris_FOUND AND MPI_FOUND AND USE_DAMARIS_LIB)
@@ -485,6 +480,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_equil.cpp
   tests/test_extractMatrix.cpp
   tests/test_flexiblesolver.cpp
+  tests/test_GasSatfuncConsistencyChecks.cpp
   tests/test_gconsump.cpp
   tests/test_glift1.cpp
   tests/test_graphcoloring.cpp
@@ -495,7 +491,9 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_LogOutputHelper.cpp
   tests/test_milu.cpp
   tests/test_multmatrixtransposed.cpp
+  tests/test_nonnc.cpp
   tests/test_norne_pvt.cpp
+  tests/test_OilSatfuncConsistencyChecks.cpp
   tests/test_outputdir.cpp
   tests/test_parametersystem.cpp
   tests/test_parallel_wbp_sourcevalues.cpp
@@ -510,32 +508,26 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_rftcontainer.cpp
   tests/test_RunningStatistics.cpp
   tests/test_rstconv.cpp
+  tests/test_SatfuncCheckPoint.cpp
+  tests/test_SatfuncConsistencyChecks.cpp
+  tests/test_SatfuncConsistencyChecks_parallel.cpp
+  tests/test_SatfuncConsistencyCheckManager.cpp
   tests/test_stoppedwells.cpp
+  tests/test_ThreePointHorizontalSatfuncConsistencyChecks.cpp
   tests/test_timer.cpp
   tests/test_vfpproperties.cpp
+  tests/test_WaterSatfuncConsistencyChecks.cpp
   tests/test_wellmodel.cpp
   tests/test_wellprodindexcalculator.cpp
   tests/test_wellstate.cpp
-  )
-
-if (HAVE_ECL_INPUT)
-  list(APPEND TEST_SOURCE_FILES
-    tests/test_nonnc.cpp
-    tests/test_GasSatfuncConsistencyChecks.cpp
-    tests/test_OilSatfuncConsistencyChecks.cpp
-    tests/test_SatfuncCheckPoint.cpp
-    tests/test_SatfuncConsistencyCheckManager.cpp
-    tests/test_SatfuncConsistencyChecks.cpp
-    tests/test_SatfuncConsistencyChecks_parallel.cpp
-    tests/test_ThreePointHorizontalSatfuncConsistencyChecks.cpp
-    tests/test_WaterSatfuncConsistencyChecks.cpp
-  )
-endif()
+)
 
 if(MPI_FOUND)
-  list(APPEND TEST_SOURCE_FILES tests/test_ghostlastmatrixadapter.cpp
-                                tests/test_parallelistlinformation.cpp
-                                tests/test_ParallelSerialization.cpp)
+  list(APPEND TEST_SOURCE_FILES
+    tests/test_ghostlastmatrixadapter.cpp
+    tests/test_parallelistlinformation.cpp
+    tests/test_ParallelSerialization.cpp
+  )
 endif()
 
 if(CUDA_FOUND)
@@ -580,37 +572,13 @@ if(CUDA_FOUND OR hip_FOUND)
   ADD_CUDA_OR_HIP_FILE(TEST_SOURCE_FILES tests test_primaryvarswithdifferentvector.cpp)
   ADD_CUDA_OR_HIP_FILE(TEST_SOURCE_FILES tests test_primary_variables_gpu.cu)
   ADD_CUDA_OR_HIP_FILE(TEST_SOURCE_FILES tests test_MiniMatrix.cu)
-  ADD_CUDA_OR_HIP_FILE(TEST_SOURCE_FILES tests test_MiniVector.cu)
+  # Boost < 1.75 + nvcc = trouble in this test
+  if(Boost_VERSION VERSION_GREATER 1.74)
+    ADD_CUDA_OR_HIP_FILE(TEST_SOURCE_FILES tests test_MiniVector.cu)
+  endif()
 
   if(MPI_FOUND)
     ADD_CUDA_OR_HIP_FILE(TEST_SOURCE_FILES tests test_GpuOwnerOverlapCopy.cpp)
-  endif()
-
-  # for loop providing the flag --expt-relaxed-constexpr to fix some cuda issues with constexpr
-  if(NOT CONVERT_CUDA_TO_HIP)
-    set(CU_FILES_NEEDING_RELAXED_CONSTEXPR
-      tests/gpuistl/test_gpu_ad.cu
-      tests/gpuistl/test_gpu_linear_two_phase_material.cu
-      tests/gpuistl/test_gpuPvt.cu
-      tests/gpuistl/test_gpuBlackOilFluidSystem.cu
-      tests/gpuistl/test_GpuSparseMatrix.cu
-      tests/gpuistl/test_GpuSparseTable.cu
-      tests/gpuistl/test_blackoilfluidstategpu.cu
-    )
-
-    foreach(file ${CU_FILES_NEEDING_RELAXED_CONSTEXPR})
-        set_source_files_properties(${file} PROPERTIES COMPILE_FLAGS "--expt-relaxed-constexpr")
-    endforeach()
-
-    set(CU_FILES_NEEDING_FPERMISSIVE
-      tests/gpuistl/test_primary_variables_gpu.cu
-    )
-
-    foreach(file ${CU_FILES_NEEDING_FPERMISSIVE})
-      # Certain structures in OPM requires the -fpermissive flag to compile with nvcc,
-      # this enables this for the specific files
-      set_source_files_properties(${file} PROPERTIES COMPILE_FLAGS "-fpermissive --expt-relaxed-constexpr -Xcompiler=-fpermissive")
-    endforeach()
   endif()
 endif()
 
@@ -1148,7 +1116,17 @@ list (APPEND PUBLIC_HEADER_FILES
   opm/simulators/utils/ParallelCommunication.hpp
   opm/simulators/utils/ParallelSerialization.hpp
   opm/simulators/utils/readDeck.hpp
+  opm/simulators/utils/satfunc/GasPhaseConsistencyChecks.hpp
+  opm/simulators/utils/satfunc/OilPhaseConsistencyChecks.hpp
+  opm/simulators/utils/satfunc/PhaseCheckBase.hpp
   opm/simulators/utils/satfunc/RelpermDiagnostics.hpp
+  opm/simulators/utils/satfunc/SatfuncCheckPointInterface.hpp
+  opm/simulators/utils/satfunc/SatfuncConsistencyCheckManager.hpp
+  opm/simulators/utils/satfunc/SatfuncConsistencyChecks.hpp
+  opm/simulators/utils/satfunc/ScaledSatfuncCheckPoint.hpp
+  opm/simulators/utils/satfunc/ThreePointHorizontalConsistencyChecks.hpp
+  opm/simulators/utils/satfunc/UnscaledSatfuncCheckPoint.hpp
+  opm/simulators/utils/satfunc/WaterPhaseConsistencyChecks.hpp
   opm/simulators/wells/ALQState.hpp
   opm/simulators/wells/BlackoilWellModel.hpp
   opm/simulators/wells/BlackoilWellModel_impl.hpp
@@ -1269,21 +1247,6 @@ if (USE_GPU_BRIDGE)
     opm/simulators/linalg/gpubridge/rocm/rocsparseMatrix.hpp
     opm/simulators/linalg/gpubridge/WellContributions.hpp
     opm/simulators/linalg/ISTLSolverGpuBridge.hpp
-  )
-endif()
-
-if (HAVE_ECL_INPUT)
-  list (APPEND PUBLIC_HEADER_FILES
-    opm/simulators/utils/satfunc/GasPhaseConsistencyChecks.hpp
-    opm/simulators/utils/satfunc/OilPhaseConsistencyChecks.hpp
-    opm/simulators/utils/satfunc/PhaseCheckBase.hpp
-    opm/simulators/utils/satfunc/SatfuncCheckPointInterface.hpp
-    opm/simulators/utils/satfunc/SatfuncConsistencyCheckManager.hpp
-    opm/simulators/utils/satfunc/SatfuncConsistencyChecks.hpp
-    opm/simulators/utils/satfunc/ScaledSatfuncCheckPoint.hpp
-    opm/simulators/utils/satfunc/ThreePointHorizontalConsistencyChecks.hpp
-    opm/simulators/utils/satfunc/UnscaledSatfuncCheckPoint.hpp
-    opm/simulators/utils/satfunc/WaterPhaseConsistencyChecks.hpp
   )
 endif()
 
@@ -1428,6 +1391,6 @@ if(AMGX_FOUND)
   )
 endif()
 
-if (CONVERT_CUDA_TO_HIP)
+if(CONVERT_CUDA_TO_HIP)
   add_custom_target(hipified_headers  DEPENDS ${PUBLIC_HEADER_FILES_HIPIFIED})
 endif()
