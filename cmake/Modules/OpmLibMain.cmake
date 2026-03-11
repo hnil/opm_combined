@@ -17,8 +17,10 @@
 # ${project}_targets_hook     Add additional targets, set additional target properties
 
 include(OpmCompile)
+include(OpmPolicies)
 include(OpmTargets)
-include(MPIChecks)
+include(UseMPI) # Must be included before UseHDF5 as UseHDF5 checks for MPI
+include(UseHDF5)
 
 # needed for Debian installation scheme
 include (GNUInstallDirs)
@@ -39,6 +41,8 @@ include (UseCompVer)
 compiler_info ()
 linker_info ()
 
+OpmSetPolicies()
+
 # default settings: build static debug library
 include (OpmDefaults)
 message (STATUS "Build type: ${CMAKE_BUILD_TYPE}")
@@ -47,6 +51,14 @@ message (STATUS "Build type: ${CMAKE_BUILD_TYPE}")
 # define a symbol with that name, and those cannot contain dashes
 string(REPLACE "-" "" ${project}_TARGET "${PROJECT_NAME}")
 
+# Run language setup hook
+if(COMMAND ${project}_language_hook)
+  cmake_language(CALL ${project}_language_hook)
+endif()
+
+# Setup prereqs
+include(${project}-prereqs)
+
 opm_add_library(
   TARGET
     ${${project}_TARGET}
@@ -54,20 +66,16 @@ opm_add_library(
     ${${project}_VERSION}
 )
 
-# callback hook to setup additional dependencies
+# set aliases to probed variables
+include (OpmAliases)
+
+# callback hook to link to dependencies
 if(COMMAND ${project}_prereqs_hook)
   cmake_language(CALL ${project}_prereqs_hook)
 endif()
 
-# macro to set standard variables (INCLUDE_DIRS, LIBRARIES etc.)
-include (OpmFind)
-find_and_append_package_list_to (${project} ${${project}_DEPS})
-
-# set aliases to probed variables
-include (OpmAliases)
-
 # find Boost::unit_test_framework and detect if Boost is in a shared library
-include (UseDynamicBoost)
+include(UseDynamicBoost)
 
 # Run conditional file hook
 if(COMMAND ${project}_files_hook)
@@ -123,19 +131,6 @@ configure_vars (
         ${${project}_CONFIG_IMPL_VARS}
         ${TESTING_CONFIG_VARS}
 )
-
-# call this hook to let it setup necessary conditions for Fortran support
-if(COMMAND ${project}_fortran_hook)
-  cmake_language(CALL ${project}_fortran_hook)
-endif()
-
-if (${project}_FORTRAN_IF)
-  include (UseFortranWrappers)
-  define_fc_func (
-    APPEND ${CONFIG_H}
-    IF ${${project}_FORTRAN_IF}
-  )
-endif (${project}_FORTRAN_IF)
 
 # overwrite the config.h that is used by the code only if we have some
 # real changes. thus, we don't have to recompile if a reconfigure is run
