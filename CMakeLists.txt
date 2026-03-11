@@ -17,7 +17,7 @@
 cmake_minimum_required (VERSION 3.23)
 
 # Mandatory call to project
-project(opm-grid C CXX)
+project(opm-grid C CXX Fortran)
 
 # project information is in dune.module. Read this file and set variables.
 # we cannot generate dune.module since it is read by dunecontrol before
@@ -25,30 +25,54 @@ project(opm-grid C CXX)
 
 option(SIBLING_SEARCH "Search for other modules in sibling directories?" ON)
 option(REQUIRE_ZOLTAN "Require Zoltan to be found (needed for productive run" ON)
+option(USE_OPM_COMMON "Use data structures from opm-common?" ON)
 
-macro(opm-grid_config_hook)
-  opm_need_version_of ("dune-common")
-  opm_need_version_of ("dune-geometry")
-  opm_need_version_of ("dune-grid")
-  find_file(_HAVE_DUNE_GRID_CHECKS
-    checkpartition.cc
-    HINTS
-      ${dune-grid_INCLUDE_DIR}
-    PATH_SUFFIXES
-      dune/grid/test
-  )
-  if(_HAVE_DUNE_GRID_CHECKS)
-    set(HAVE_DUNE_GRID_CHECKS 1)
-  else(_HAVE_DUNE_GRID_CHECK)
-    set(HAVE_DUNE_GRID_CHECKS 0)
-  endif(_HAVE_DUNE_GRID_CHECKS)
-  list(APPEND ${project}_CONFIG_IMPL_VARS HAVE_DUNE_GRID_CHECKS)
+macro(opm-grid_prereqs_hook)
+  if(USE_OPM_COMMON)
+    target_link_libraries(opmgrid PUBLIC opmcommon)
+  endif()
+
   if(NOT ZOLTAN_FOUND AND MPI_C_FOUND AND REQUIRE_ZOLTAN)
     message(SEND_ERROR
       "opm-grid with MPI support requires the package ZOLTAN. "
       "Please install it (e.g. from http://www.cs.sandia.gov/zoltan/.)"
     )
   endif()
+
+  if(MPI_FOUND)
+    target_link_libraries(opmgrid PUBLIC MPI::MPI_C MPI::MPI_CXX)
+    target_compile_definitions(opmgrid PUBLIC HAVE_MPI=1)
+  endif()
+
+  target_link_libraries(opmgrid PUBLIC dunecommon dunegrid)
+
+  if(TARGET Dune::ISTL)
+    target_link_libraries(opmgrid PUBLIC Dune::ISTL)
+    target_compile_definitions(opmgrid PUBLIC HAVE_DUNE_ISTL=1)
+  endif()
+
+  if(TARGET Zoltan::Zoltan)
+    target_link_libraries(opmgrid PUBLIC Zoltan::Zoltan)
+    target_compile_definitions(opmgrid PUBLIC HAVE_ZOLTAN=1)
+  endif()
+
+  if(TARGET METIS::METIS)
+    target_link_libraries(opmgrid PUBLIC METIS::METIS)
+    target_compile_definitions(opmgrid PUBLIC HAVE_METIS=1)
+  endif()
+endmacro()
+
+macro(opm-grid_language_hook)
+  include(FortranCInterface)
+  fortrancinterface_header(${PROJECT_BINARY_DIR}/FCMacros.h MACRO_NAMESPACE FC_)
+endmacro()
+
+macro(opm-grid_config_hook)
+  opm_need_version_of ("dune-grid")
+endmacro()
+
+macro(opm-grid_targets_hook)
+  target_include_directories(opmgrid PRIVATE ${PROJECT_BINARY_DIR})
 endmacro()
 
 macro(opm-grid_tests_hook)
@@ -57,18 +81,22 @@ macro(opm-grid_tests_hook)
     set(tests_4proc
       addLgrsOnDistributedGrid_test
       autoRefine_test
-      communicate_distributed_grid_with_lgrs_test
-      distribute_level_zero_from_grid_with_lgrs_and_wells_test
-      distribute_level_zero_from_grid_with_lgrs_test
       distribution_test
-      grid_global_id_set_test
       level_and_grid_cartesianIndexMappers_test
-      lgr_cell_id_sync_test
       logicalCartesianSize_and_refinement_test
-      mapLevelIndicesToCartesianOutputOrder_test
       test_communication_utils
       id_entity_entityrep_test
     )
+    if(USE_OPM_COMMON)
+      list(APPEND tests_4proc
+        communicate_distributed_grid_with_lgrs_test
+        distribute_level_zero_from_grid_with_lgrs_test
+        distribute_level_zero_from_grid_with_lgrs_and_wells_test
+        grid_global_id_set_test
+        lgr_cell_id_sync_test
+        mapLevelIndicesToCartesianOutputOrder_test
+      )
+    endif()
 
     list(APPEND test_4proc lgr_with_inactive_parent_cells_test)
     foreach(procs 3 4)
@@ -97,7 +125,7 @@ macro(opm-grid_tests_hook)
       set_tests_properties(${test4}_parallel PROPERTIES PROCESSORS 4)
     endforeach()
 
-    if(HAVE_OPM_TESTS AND HAVE_ECL_INPUT)
+    if(HAVE_OPM_TESTS AND USE_OPM_COMMON)
       opm_add_test(cpgrid_aquifer_test
         ONLY_COMPILE
         SOURCES
@@ -164,11 +192,6 @@ find_package(opm-common REQUIRED)
 # we cannot generate dune.module since it is read by dunecontrol before
 # the build starts, so it makes sense to keep the data there then.
 include (OpmInit)
-
-# list of prerequisites for this particular project; this is in a
-# separate file (in cmake/Modules sub-directory) because it is shared
-# with the find module
-include (${project}-prereqs)
 
 # Search opm-tests to use some of the data sets for testing
 include(Findopm-tests)
