@@ -3,7 +3,7 @@ project(opm)
 cmake_minimum_required(VERSION 3.8)
 
 foreach(TARGET opm-common opm-grid
-               opm-models opm-simulators)
+               opm-simulators)
   set(${TARGET}_DIR ${CMAKE_BINARY_DIR}/${TARGET})
 endforeach()
 
