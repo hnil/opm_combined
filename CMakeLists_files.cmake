@@ -48,6 +48,7 @@ macro (ADD_CUDA_OR_HIP_FILE LIST DIR FILE)
           ${cuda_file_path}
           ${hip_file_path}
           $<TARGET_FILE:hipify-perl>
+          ${SUPPRESS_HIPIFY_WARNINGS}
         DEPENDS
           ${cuda_file_path}
         COMMENT
@@ -137,6 +138,7 @@ list (APPEND MAIN_SOURCE_FILES
   opm/simulators/flow/FlowProblemParameters.cpp
   opm/simulators/flow/FlowsContainer.cpp
   opm/simulators/flow/FlowUtils.cpp
+  opm/simulators/flow/GeochemistryContainer.cpp
   opm/simulators/flow/GenericCpGridVanguard.cpp
   opm/simulators/flow/GenericOutputBlackoilModule.cpp
   opm/simulators/flow/GenericTemperatureModel.cpp
@@ -199,7 +201,6 @@ list (APPEND MAIN_SOURCE_FILES
   opm/simulators/utils/ComponentName.cpp
   opm/simulators/utils/DeferredLogger.cpp
   opm/simulators/utils/FullySupportedFlowKeywords.cpp
-  opm/simulators/utils/InstantiationIndicesMacros.hpp
   opm/simulators/utils/ParallelFileMerger.cpp
   opm/simulators/utils/ParallelRestart.cpp
   opm/simulators/utils/PartiallySupportedFlowKeywords.cpp
@@ -279,7 +280,11 @@ list (APPEND MAIN_SOURCE_FILES
   opm/simulators/wells/WellState.cpp
   opm/simulators/wells/WellTest.cpp
   opm/simulators/wells/WGState.cpp
-  )
+)
+
+list(APPEND PRIVATE_HEADER_FILES
+  opm/simulators/utils/InstantiationIndicesMacros.hpp
+)
 
 if (HAVE_AVX2_EXTENSION)
   set (AVX2_SOURCE_FILES
@@ -304,7 +309,7 @@ endif()
 
 # add these files if we should compile the hip code
 if(CUDA_FOUND OR hip_FOUND)
-  list(APPEND MAIN_SOURCE_FILES opm/simulators/linalg/gpuistl/device_management.hpp) # should not be hipified to make main independant of library
+  list(APPEND PUBLIC_HEADER_FILES opm/simulators/linalg/gpuistl/device_management.hpp) # should not be hipified to make main independent of library
   ADD_CUDA_OR_HIP_FILE(MAIN_SOURCE_FILES opm/simulators/linalg device_management.cpp)
   ADD_CUDA_OR_HIP_FILE(MAIN_SOURCE_FILES opm/simulators/linalg detail/CuBlasHandle.cpp)
   ADD_CUDA_OR_HIP_FILE(MAIN_SOURCE_FILES opm/simulators/linalg detail/gpusparse_matrix_operations.cu)
@@ -426,7 +431,7 @@ if(USE_GPU_BRIDGE)
     list (APPEND MAIN_SOURCE_FILES opm/simulators/linalg/gpubridge/opencl/openclSolverBackend.cpp)
     list (APPEND MAIN_SOURCE_FILES opm/simulators/linalg/gpubridge/opencl/openclWellContributions.cpp)
   endif()
-  if(ROCALUTION_FOUND)
+  if(rocalution_FOUND)
     list (APPEND MAIN_SOURCE_FILES opm/simulators/linalg/gpubridge/rocm/rocalutionSolverBackend.cpp)
   endif()
   if(rocsparse_FOUND AND rocblas_FOUND)
@@ -588,7 +593,7 @@ if(USE_GPU_BRIDGE)
     list(APPEND TEST_SOURCE_FILES tests/test_solvetransposed3x3.cpp)
   list(APPEND TEST_SOURCE_FILES tests/test_csrToCscOffsetMap.cpp)
   endif()
-  if(ROCALUTION_FOUND)
+  if(rocalution_FOUND)
     list(APPEND TEST_SOURCE_FILES tests/test_rocalutionSolver.cpp)
   endif()
   if(rocsparse_FOUND AND rocblas_FOUND)
@@ -953,6 +958,7 @@ list (APPEND PUBLIC_HEADER_FILES
   opm/simulators/flow/FlowUtils.hpp
   opm/simulators/flow/FlowsData.hpp
   opm/simulators/flow/FlowThresholdPressure.hpp
+  opm/simulators/flow/GeochemistryContainer.hpp
   opm/simulators/flow/GenericCpGridVanguard.hpp
   opm/simulators/flow/GenericOutputBlackoilModule.hpp
   opm/simulators/flow/GenericTemperatureModel.hpp
@@ -1217,6 +1223,11 @@ list (APPEND PUBLIC_HEADER_FILES
 )
 if (USE_GPU_BRIDGE)
   list (APPEND PUBLIC_HEADER_FILES
+    opm/simulators/linalg/ISTLSolverGpuBridge.hpp
+    opm/simulators/linalg/gpubridge/MultisegmentWellContribution.hpp
+    opm/simulators/linalg/gpubridge/WellContributions.hpp
+  )
+  list(APPEND PRIVATE_HEADER_FILES
     opm/simulators/linalg/gpubridge/amgclSolverBackend.hpp
     opm/simulators/linalg/gpubridge/GpuBridge.hpp
     opm/simulators/linalg/gpubridge/GpuResult.hpp
@@ -1239,7 +1250,6 @@ if (USE_GPU_BRIDGE)
     opm/simulators/linalg/gpubridge/opencl/openclSolverBackend.hpp
     opm/simulators/linalg/gpubridge/opencl/openclWellContributions.hpp
     opm/simulators/linalg/gpubridge/Matrix.hpp
-    opm/simulators/linalg/gpubridge/MultisegmentWellContribution.hpp
     opm/simulators/linalg/gpubridge/rocm/hipKernels.hpp
     opm/simulators/linalg/gpubridge/rocm/rocalutionSolverBackend.hpp
     opm/simulators/linalg/gpubridge/rocm/rocsparseBILU0.hpp
@@ -1248,8 +1258,6 @@ if (USE_GPU_BRIDGE)
     opm/simulators/linalg/gpubridge/rocm/rocsparseSolverBackend.hpp
     opm/simulators/linalg/gpubridge/rocm/rocsparseWellContributions.hpp
     opm/simulators/linalg/gpubridge/rocm/rocsparseMatrix.hpp
-    opm/simulators/linalg/gpubridge/WellContributions.hpp
-    opm/simulators/linalg/ISTLSolverGpuBridge.hpp
   )
 endif()
 
