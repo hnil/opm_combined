@@ -41,24 +41,24 @@ macro(opm-grid_prereqs_hook)
 
   if(MPI_FOUND)
     target_link_libraries(opmgrid PUBLIC MPI::MPI_C MPI::MPI_CXX)
-    target_compile_definitions(opmgrid PUBLIC HAVE_MPI=1)
   endif()
 
   target_link_libraries(opmgrid PUBLIC dunecommon dunegrid)
 
   if(TARGET Dune::ISTL)
     target_link_libraries(opmgrid PUBLIC Dune::ISTL)
-    target_compile_definitions(opmgrid PUBLIC HAVE_DUNE_ISTL=1)
+  endif()
+
+  if(TARGET duneuggrid)
+    target_link_libraries(opmgrid PUBLIC duneuggrid)
   endif()
 
   if(TARGET Zoltan::Zoltan)
     target_link_libraries(opmgrid PUBLIC Zoltan::Zoltan)
-    target_compile_definitions(opmgrid PUBLIC HAVE_ZOLTAN=1)
   endif()
 
   if(TARGET METIS::METIS)
     target_link_libraries(opmgrid PUBLIC METIS::METIS)
-    target_compile_definitions(opmgrid PUBLIC HAVE_METIS=1)
   endif()
 endmacro()
 
