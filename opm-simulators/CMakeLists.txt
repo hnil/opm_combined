@@ -47,8 +47,9 @@ function(simulators_add_target_options)
   get_property(defs TARGET opmsimulators PROPERTY INTERFACE_COMPILE_DEFINITIONS)
   target_compile_definitions(${PARAM_TARGET} PRIVATE ${defs})
   get_property(libs TARGET opmsimulators PROPERTY INTERFACE_LINK_LIBRARIES)
-  target_compile_definitions(${PARAM_TARGET} PRIVATE ${defs})
   target_link_libraries(${PARAM_TARGET} PRIVATE ${libs})
+  get_property(incs TARGET opmsimulators PROPERTY INTERFACE_INCLUDE_DIRECTORIES)
+  target_include_directories(${PARAM_TARGET} PRIVATE ${incs})
 
   if(TARGET opmcommon)
     add_dependencies(${PARAM_TARGET} opmcommon)
@@ -243,14 +244,16 @@ macro(opm-simulators_prereqs_hook)
     elseif(USE_CHOW_PATEL_ILU)
       message(FATAL_ERROR " CHOW_PATEL_ILU only works for openclSolver, but OpenCL was not found")
     endif()
-    find_package(VexCL)
-    if(VexCL_FOUND)
-      # VexCL sets c++ specific flags. Remove so we don't get warnings in .c sources
-      get_target_property(compile_opts VexCL::Common INTERFACE_COMPILE_OPTIONS)
-      list(FILTER compile_opts EXCLUDE REGEX .*-Wno-catch-value.*)
-      set_property(TARGET VexCL::Common PROPERTY INTERFACE_COMPILE_OPTIONS ${compile_opts})
-      target_compile_definitions(VexCL::Common INTERFACE HAVE_VEXCL=1)
-      target_link_libraries(opmsimulators PRIVATE VexCL::Common VexCL::OpenCL)
+    if(OpenCL_FOUND)
+      find_package(VexCL)
+      if(VexCL_FOUND)
+        # VexCL sets c++ specific flags. Remove so we don't get warnings in .c sources
+        get_target_property(compile_opts VexCL::Common INTERFACE_COMPILE_OPTIONS)
+        list(FILTER compile_opts EXCLUDE REGEX .*-Wno-catch-value.*)
+        set_property(TARGET VexCL::Common PROPERTY INTERFACE_COMPILE_OPTIONS ${compile_opts})
+        target_compile_definitions(VexCL::Common INTERFACE HAVE_VEXCL=1)
+        target_link_libraries(opmsimulators PRIVATE VexCL::Common VexCL::OpenCL)
+      endif()
     endif()
   endif()
 
@@ -666,6 +669,7 @@ macro(opm-simulators_targets_hook)
   target_sources(test_injection_topup_phase_validation PRIVATE $<TARGET_OBJECTS:moduleVersion>)
   target_sources(test_RestartSerialization PRIVATE $<TARGET_OBJECTS:moduleVersion>)
   target_sources(test_glift1 PRIVATE $<TARGET_OBJECTS:moduleVersion>)
+  target_sources(test_tpsa_localresidual PRIVATE $<TARGET_OBJECTS:moduleVersion>)
   if(MPI_FOUND)
     target_sources(test_chopstep PRIVATE $<TARGET_OBJECTS:moduleVersion>)
   endif()
@@ -675,6 +679,7 @@ macro(opm-simulators_targets_hook)
     blackoil_legacyassembly
     blackoil_nohyst
     blackoil_temp
+    blackoil_tpsa
     biofilm
     brine
     brine_energy
@@ -690,6 +695,7 @@ macro(opm-simulators_targets_hook)
     gaswater_brine
     gaswater_dissolution
     gaswater_dissolution_diffuse
+    gaswater_dissolution_tpsa
     gaswater_energy
     gaswater_saltprec_energy
     gaswater_saltprec_vapwat
@@ -701,6 +707,7 @@ macro(opm-simulators_targets_hook)
     oilwater_polymer_injectivity
     onephase
     onephase_energy
+    onephase_tpsa
     polymer
     solvent
     solvent_foam
