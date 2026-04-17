@@ -1,4 +1,5 @@
 /*
+  Copyright 2026 OPM-OP AS.
   Copyright 2021 Equinor ASA.
   Copyright 2019 Equinor ASA.
   Copyright 2016 Statoil ASA.
@@ -683,6 +684,7 @@ struct fn_args
     const Opm::Inplace* initial_inplace{nullptr};
     const Opm::Inplace& inplace;
     const Opm::UnitSystem& unit_system;
+    const Opm::data::ReservoirCouplingGroupRates* rc_rates{nullptr};
 };
 
 /* Since there are several enums in opm scattered about more-or-less
@@ -871,6 +873,43 @@ double satellite_inj(const Opm::ScheduleState& sched, const std::string& group)
     return 0.0;
 }
 
+// Reservoir coupling: production rate for a master group
+template <rt phase>
+double rc_group_prod(const Opm::data::ReservoirCouplingGroupRates& rc_rates,
+                     const std::string& group)
+{
+    const auto groupPos = rc_rates.production.find(group);
+    if (groupPos == rc_rates.production.end()) {
+        return 0.0;
+    }
+    if constexpr (phase == rt::oil) { return groupPos->second.oil; }
+    else if constexpr (phase == rt::gas) { return groupPos->second.gas; }
+    else if constexpr (phase == rt::wat) { return groupPos->second.water; }
+    return 0.0;
+}
+
+// Reservoir coupling: injection rate for a master group
+template <rt phase>
+double rc_group_inj(const Opm::data::ReservoirCouplingGroupRates& rc_rates,
+                    const std::string& group)
+{
+    auto it = rc_rates.injection.find(group);
+    if (it == rc_rates.injection.end()) {
+        return 0.0;
+    }
+
+    auto irate = [&rates = it->second](const Opm::Phase p)
+    {
+        auto pit = rates.find(p);
+        return (pit != rates.end()) ? pit->second.surface : 0.0;
+    };
+
+    if constexpr (phase == rt::oil) { return irate(Opm::Phase::OIL); }
+    else if constexpr (phase == rt::gas) { return irate(Opm::Phase::GAS); }
+    else if constexpr (phase == rt::wat) { return irate(Opm::Phase::WATER); }
+    return 0.0;
+}
+
 inline double cumulativeSatelliteEffFactor(const Opm::ScheduleState& sched,
                                            const std::string&        gr_name)
 {
@@ -962,7 +1001,19 @@ double satellite_rate(const fn_args& args)
         { return satellite_inj<phase>(sched, gname); });
     }
 
-    // Neither satellite injection nor satellite production.  Rate is zero.
+    // Reservoir coupling: master group production/injection rates from slaves.
+    if (args.rc_rates != nullptr) {
+        if (!injection) {
+            return satRate([&rc = *args.rc_rates](const std::string& gname)
+            { return rc_group_prod<phase>(rc, gname); });
+        }
+        else {
+            return satRate([&rc = *args.rc_rates](const std::string& gname)
+            { return rc_group_inj<phase>(rc, gname); });
+        }
+    }
+
+    // No satellite or reservoir coupling rates.
     return 0.0;
 }
 
@@ -4047,6 +4098,7 @@ namespace Evaluator {
         const std::map<std::pair<std::string, int>, double>& block;
         const Opm::data::Aquifers& aquifers;
         const std::unordered_map<std::string, Opm::data::InterRegFlowMap>& ireg;
+        const Opm::data::ReservoirCouplingGroupRates* rc_rates;
     };
 
     class Base
@@ -4096,7 +4148,8 @@ namespace Evaluator {
                 input.reg, input.grid, input.sched,
                 std::move(eFac.factors),
                 input.initial_inplace, simRes.inplace,
-                input.sched.getUnits()
+                input.sched.getUnits(),
+                simRes.rc_rates
             };
 
             const auto& usys = input.es.getUnits();
@@ -4967,7 +5020,8 @@ namespace Evaluator {
             this->st_,
             {}, {}, {},
             reg, this->grid_, this->sched_,
-            {}, {}, {}, this->es_.getUnits()
+            {}, {}, {}, this->es_.getUnits(),
+            nullptr
         };
 
         const auto prm = this->paramFunction_(args);
@@ -5095,13 +5149,16 @@ public:
     {
         return std::make_unique<Spec>(rset, fmt, this->uconv(),
                                       this->cartDims_, this->restart_,
-                                      this->start_);
+                                      this->start_,
+                                      this->computeStart_);
     }
 
 private:
     Opm::UnitSystem::UnitType  utype_;
     std::array<int,3>          cartDims_;
     Spec::StartTime            start_;
+    /// \brief Time when the simulation started.
+    Spec::StartTime            computeStart_;
     Spec::RestartSpecification restart_{};
 
     Spec::UnitConvention uconv() const;
@@ -5115,6 +5172,8 @@ SMSpecStreamDeferredCreation(const Opm::InitConfig&          initcfg,
     : utype_   (utype)
     , cartDims_(grid.getNXYZ())
     , start_   (Opm::TimeService::from_time_t(start))
+    // This is not exactly when the simulation started, but should make the tools happy enough.
+    , computeStart_(Opm::TimeService::now())
 {
     if (initcfg.restartRequested()) {
         this->restart_.root = initcfg.getRestartRootNameInput();
@@ -5420,7 +5479,8 @@ eval(const int                    sim_step,
         region_values,
         block_values,
         aquifer_values,
-        interreg_flows
+        interreg_flows,
+        values.rc_group_rates
     };
 
     for (auto& evalPtr : this->outputParameters_.getEvaluators()) {
@@ -5450,8 +5510,12 @@ void Opm::out::Summary::SummaryImplementation::write(const bool is_final_summary
     // intermediate timestep.
     // Because of adaptive time stepping there could have been previous writes for the same
     // report step that missed information.
-    if (this->prevReportStepID_ < this->lastUnwritten().seq || is_final_summary) {
-        this->smspec_->write(this->outputParameters_.summarySpecification());
+    if (const auto& last = this->lastUnwritten(); (this->prevReportStepID_ < this->lastUnwritten().seq
+                                                   || is_final_summary)) {
+        this->smspec_->write(this->outputParameters_.summarySpecification(),
+                             is_final_summary, last.seq,
+                             sched_.get()[last.seq].get<RSTConfig>().get()
+                             .basic.value_or(0));
     }
 
     for (auto i = 0*this->numUnwritten_; i < this->numUnwritten_; ++i) {
