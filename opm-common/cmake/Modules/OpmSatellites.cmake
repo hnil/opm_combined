@@ -11,7 +11,7 @@
 #  _TARGET         CMake target which creates the library
 
 # Synopsis:
-#  opm_compile_satellites(PREFIX xxx TYPE yyy [EXCLUDE_FROM_ALL])
+#  opm_compile_satellites(PREFIX xxx TYPE yyy [EXCLUDE_FROM_ALL] [INSTALL])
 #
 # Parameters:
 #  PREFIX          Prefix of the variable which contain information
@@ -27,13 +27,14 @@
 #
 # EXCLUDE_FROM_ALL Given iff these targets should not be built by
 #                  default.
+# INSTALL          Given iff these targets should be installed.
 #
 #
 # Example:
 #  opm_compile_satellites(PREFIX opm-common TYPE tests EXCLUDE_FROM_ALL)
 #
 function(opm_compile_satellites)
-  cmake_parse_arguments(PARAM "EXCLUDE_FROM_ALL" "PREFIX;TYPE" "" ${ARGN})
+  cmake_parse_arguments(PARAM "EXCLUDE_FROM_ALL;INSTALL" "PREFIX;TYPE" "" ${ARGN})
   if(NOT PARAM_PREFIX)
     message(FATAL_ERROR "Function needs a PREFIX parameter")
   endif()
@@ -112,10 +113,7 @@ function(opm_compile_satellites)
       add_dependencies(test-suite "${_sat_NAME}")
     endif()
 
-    # if this program on the list of files that should be distributed?
-    # we check by the name of the source file
-    list(FIND ${PARAM_TYPE}_SOURCES_DIST "${_sat_FILE}" _is_util)
-    if(NOT (_is_util EQUAL -1))
+    if(PARAM_INSTALL)
       install(
         TARGETS
           ${_sat_NAME}
@@ -186,7 +184,6 @@ endmacro (opm_data satellite target dirname files)
 #
 # Parameters:
 #       TestName           Name of test
-#       ONLY_COMPILE       Only build test but do not run it (optional)
 #       DEFAULT_ENABLE_IF  Only enable by default if a given condition is true (optional)
 #       ALWAYS_ENABLE      Force enabling test even if -DBUILD_TESTING=OFF was set (optional)
 #       EXE_NAME           Name of test executable (optional, default: ./bin/${TestName})
@@ -209,11 +206,9 @@ endmacro (opm_data satellite target dirname files)
 #              CONDITION FUNKY_GRID_FOUND
 #              SOURCES tests/MyFunkyTest.cpp
 #              LIBRARIES -lgmp -lm)
-include(CMakeParseArguments)
-
-macro(opm_add_test TestName)
+function(opm_add_test TestName)
   cmake_parse_arguments(CURTEST
-                        "NO_COMPILE;ONLY_COMPILE;ALWAYS_ENABLE" # flags
+                        "NO_COMPILE;ALWAYS_ENABLE" # flags
                         "EXE_NAME;PROCESSORS;WORKING_DIRECTORY;CONFIGURATION" # one value args
                         "CONDITION;DEFAULT_ENABLE_IF;TEST_DEPENDS;DRIVER;DRIVER_ARGS;DEPENDS;TEST_ARGS;SOURCES;LIBRARIES" # multi-value args
                         ${ARGN})
@@ -301,70 +296,52 @@ macro(opm_add_test TestName)
   endif()
 
   if (NOT SKIP_CUR_TEST)
-    if (CURTEST_ONLY_COMPILE)
-      # only compile the binary but do not run it as a test
-      add_executable("${CURTEST_EXE_NAME}" ${CURTEST_EXCLUDE_FROM_ALL} ${CURTEST_SOURCES})
-      target_link_libraries (${CURTEST_EXE_NAME} PRIVATE ${CURTEST_LIBRARIES})
-      opm_add_target_options(TARGET ${CURTEST_EXE_NAME})
-      get_property(dirs DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY INCLUDE_DIRECTORIES)
-      if(HAVE_DYNAMIC_BOOST_TEST)
-        set_target_properties (${CURTEST_EXE_NAME} PROPERTIES
-                                COMPILE_DEFINITIONS BOOST_TEST_DYN_LINK)
+    if (NOT CURTEST_NO_COMPILE)
+      # in addition to being run, the test must be compiled. (the
+      # run-only case occurs if the binary is already compiled by an
+      # earlier test.)
+      opm_add_executable(
+        TARGET
+          ${CURTEST_EXE_NAME}
+        SOURCES
+          ${CURTEST_SOURCES}
+        LIBRARIES
+          ${CURTEST_LIBRARIES}
+        ${CURTEST_EXCLUDE_FROM_ALL}
+      )
+      if(CURTEST_DEPENDS)
+        add_dependencies("${CURTEST_EXE_NAME}" ${CURTEST_DEPENDS})
       endif()
       if(TARGET ${project}_prepare)
         add_dependencies("${CURTEST_EXE_NAME}" ${project}_prepare)
       endif()
-      if(CURTEST_DEPENDS)
-        add_dependencies("${CURTEST_EXE_NAME}" ${CURTEST_DEPENDS})
-      endif()
+    endif()
+
+    # figure out how the test should be run. if a test driver script
+    # has been specified to supervise the test binary, use it else
+    # run the test binary "naked".
+    if (CURTEST_DRIVER)
+      set(CURTEST_COMMAND ${CURTEST_DRIVER} ${CURTEST_DRIVER_ARGS} -e ${CURTEST_EXE_NAME} -- ${CURTEST_TEST_ARGS})
     else()
-      if (NOT CURTEST_NO_COMPILE)
-        # in addition to being run, the test must be compiled. (the
-        # run-only case occurs if the binary is already compiled by an
-        # earlier test.)
-        add_executable("${CURTEST_EXE_NAME}" ${CURTEST_EXCLUDE_FROM_ALL} ${CURTEST_SOURCES})
-        opm_add_target_options(TARGET ${CURTEST_EXE_NAME})
-        if(HAVE_DYNAMIC_BOOST_TEST)
-          set_target_properties (${CURTEST_EXE_NAME} PROPERTIES
-                                 COMPILE_DEFINITIONS BOOST_TEST_DYN_LINK)
-        endif()
-        target_link_libraries (${CURTEST_EXE_NAME} PRIVATE ${CURTEST_LIBRARIES})
-        get_property(dirs DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY INCLUDE_DIRECTORIES)
-
-        if(CURTEST_DEPENDS)
-          add_dependencies("${CURTEST_EXE_NAME}" ${CURTEST_DEPENDS})
-        endif()
-        if(TARGET ${project}_prepare)
-          add_dependencies("${CURTEST_EXE_NAME}" ${project}_prepare)
-        endif()
+      set(CURTEST_COMMAND ${PROJECT_BINARY_DIR}/bin/${CURTEST_EXE_NAME})
+      if (CURTEST_TEST_ARGS)
+        list(APPEND CURTEST_COMMAND ${CURTEST_TEST_ARGS})
       endif()
+    endif()
 
-      # figure out how the test should be run. if a test driver script
-      # has been specified to supervise the test binary, use it else
-      # run the test binary "naked".
-      if (CURTEST_DRIVER)
-        set(CURTEST_COMMAND ${CURTEST_DRIVER} ${CURTEST_DRIVER_ARGS} -e ${CURTEST_EXE_NAME} -- ${CURTEST_TEST_ARGS})
-      else()
-        set(CURTEST_COMMAND ${PROJECT_BINARY_DIR}/bin/${CURTEST_EXE_NAME})
-        if (CURTEST_TEST_ARGS)
-          list(APPEND CURTEST_COMMAND ${CURTEST_TEST_ARGS})
-        endif()
-      endif()
+    add_test(NAME ${_FANCY}
+             WORKING_DIRECTORY "${CURTEST_WORKING_DIRECTORY}"
+             COMMAND ${CURTEST_COMMAND}
+             CONFIGURATIONS ${CURTEST_CONFIGURATION})
 
-      add_test(NAME ${_FANCY}
-               WORKING_DIRECTORY "${CURTEST_WORKING_DIRECTORY}"
-               COMMAND ${CURTEST_COMMAND}
-               CONFIGURATIONS ${CURTEST_CONFIGURATION})
+    # specify the dependencies between the tests
+    if (CURTEST_TEST_DEPENDS)
+      set_tests_properties(${_FANCY} PROPERTIES DEPENDS "${CURTEST_TEST_DEPENDS}")
+    endif()
 
-      # specify the dependencies between the tests
-      if (CURTEST_TEST_DEPENDS)
-        set_tests_properties(${_FANCY} PROPERTIES DEPENDS "${CURTEST_TEST_DEPENDS}")
-      endif()
-
-      # tell ctest how many cores it should reserve to run the test
-      if (CURTEST_PROCESSORS)
-        set_tests_properties(${_FANCY} PROPERTIES PROCESSORS "${CURTEST_PROCESSORS}")
-      endif()
+    # tell ctest how many cores it should reserve to run the test
+    if (CURTEST_PROCESSORS)
+      set_tests_properties(${_FANCY} PROPERTIES PROCESSORS "${CURTEST_PROCESSORS}")
     endif()
 
     if (NOT CURTEST_NO_COMPILE)
@@ -374,7 +351,7 @@ macro(opm_add_test TestName)
       add_dependencies(test-suite "${CURTEST_EXE_NAME}")
     endif()
   endif()
-endmacro()
+endfunction()
 
 # macro to set the default test driver script and the its default
 # arguments
